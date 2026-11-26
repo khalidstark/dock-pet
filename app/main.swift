@@ -5,7 +5,6 @@ import AppKit
 import Carbon.HIToolbox
 import AVFoundation
 import Speech
-import SQLite3
 import ServiceManagement
 import CryptoKit
 import Network
@@ -368,7 +367,7 @@ final class PetView: NSView {
     }
 
     func walk(to p: CGPoint, fast: Bool = false) {
-        running = fast
+        running = fast; onArrive = nil
         target = CGPoint(x: p.x, y: 0)             // he only walks along the Dock
         if abs(p.x - petX) > 2 { facingLeft = p.x < petX }
         state = .walking
@@ -728,6 +727,7 @@ final class PetView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         touched = true
+        (NSApp.delegate as? AppDelegate)?.attended()
         let p = convert(event.locationInWindow, from: nil)
         if timerText != nil, timerRect.insetBy(dx: -4, dy: -4).contains(p) {       // a click on the timer ends the session
             (NSApp.delegate as? AppDelegate)?.stopFocus(finished: false)
@@ -873,116 +873,6 @@ func hotKeyHandler(_ next: EventHandlerCallRef?, _ event: EventRef?, _ userData:
     return noErr
 }
 
-// MARK: Instinct (an iMessage contact)
-
-struct Incoming {
-    let row: Int64
-    let text: String?
-    let audio: [String]
-}
-
-/// Sends through the Messages app and reads replies from the Messages database (needs Full Disk Access).
-final class Instinct {
-    let handle = "+16282908986"
-    let dbPath = NSHomeDirectory() + "/Library/Messages/chat.db"
-    var lastRow: Int64 = 0
-    var watchUntil = Date.distantPast
-
-    private func query<T>(_ sql: String, bind: [String] = [], bindInt: Int64? = nil, row: (OpaquePointer) -> T) -> [T]? {
-        var db: OpaquePointer?
-        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { sqlite3_close(db); return nil }
-        defer { sqlite3_close(db) }
-        var st: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK, let stmt = st else { return nil }
-        defer { sqlite3_finalize(stmt) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        var i: Int32 = 1
-        for b in bind { sqlite3_bind_text(stmt, i, b, -1, transient); i += 1 }
-        if let n = bindInt { sqlite3_bind_int64(stmt, i, n) }
-        var out: [T] = []
-        while true {
-            let rc = sqlite3_step(stmt)
-            if rc == SQLITE_ROW { out.append(row(stmt)) } else if rc == SQLITE_DONE { break } else { return nil }
-        }
-        return out
-    }
-
-    /// The newest message id, or nil when the database can't be read.
-    func newestRow() -> Int64? {
-        query("SELECT IFNULL(MAX(ROWID), 0) FROM message") { sqlite3_column_int64($0, 0) }?.first
-    }
-
-    func fetchNew() -> [Incoming] {
-        let sql = """
-            SELECT m.ROWID, m.text, m.attributedBody FROM message m JOIN handle h ON m.handle_id = h.ROWID
-            WHERE h.id = ? AND m.is_from_me = 0 AND m.ROWID > ? ORDER BY m.ROWID
-            """
-        let rows = query(sql, bind: [handle], bindInt: lastRow) { st -> (Int64, String?) in
-            let id = sqlite3_column_int64(st, 0)
-            var text = sqlite3_column_text(st, 1).map { String(cString: $0) }
-            if (text ?? "").isEmpty, let bytes = sqlite3_column_blob(st, 2) {
-                text = Instinct.decode(Data(bytes: bytes, count: Int(sqlite3_column_bytes(st, 2))))
-            }
-            return (id, text)
-        } ?? []
-        return rows.map { id, text in
-            let audio = audioFiles(row: id).map { $0.path }
-            let clean = text?.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
-            return Incoming(row: id, text: (clean ?? "").isEmpty ? nil : clean, audio: audio)
-        }
-    }
-
-    /// The audio attachments of one message, as they are right now. While Messages is still downloading one, its path can be
-    /// empty or point to a file that isn't there yet, so callers ask again until it is ready.
-    func audioFiles(row: Int64) -> [(path: String, state: Int)] {
-        let rows = query("SELECT IFNULL(a.filename, ''), IFNULL(a.mime_type, ''), IFNULL(a.transfer_state, -1) FROM attachment a JOIN message_attachment_join j ON a.ROWID = j.attachment_id WHERE j.message_id = ?",
-                         bindInt: row) { st -> (String, String, Int) in
-            (String(cString: sqlite3_column_text(st, 0)), String(cString: sqlite3_column_text(st, 1)), Int(sqlite3_column_int64(st, 2)))
-        } ?? []
-        return rows.filter { f, mime, _ in
-            mime.hasPrefix("audio/") || ["caf", "m4a", "mp3", "amr", "wav", "aac", "opus"].contains((f as NSString).pathExtension.lowercased()) || (f.isEmpty && mime.isEmpty)
-        }.map { (($0.0 as NSString).expandingTildeInPath, $0.2) }
-    }
-
-    /// The first audio file of a message that is really on disk, or nil while it is still arriving.
-    func readyAudio(row: Int64) -> String? {
-        audioFiles(row: row).map { $0.path }.first { p in
-            !p.isEmpty && ((try? FileManager.default.attributesOfItem(atPath: p)[.size] as? NSNumber)?.intValue ?? 0) > 200
-        }
-    }
-
-    /// Newer macOS keeps the text inside an archived attributed string; this pulls the plain string out of it.
-    static func decode(_ data: Data) -> String? {
-        guard let r = data.range(of: Data("NSString".utf8)) else { return nil }
-        var i = r.upperBound
-        let end = min(data.count, i + 12)
-        while i < end, data[i] != 0x2B { i += 1 }
-        guard i < end else { return nil }
-        i += 1
-        guard i < data.count else { return nil }
-        var len = Int(data[i]); i += 1
-        if len == 0x81, i + 2 <= data.count { len = Int(data[i]) | Int(data[i + 1]) << 8; i += 2 }
-        else if len == 0x82, i + 4 <= data.count { len = Int(data[i]) | Int(data[i + 1]) << 8 | Int(data[i + 2]) << 16 | Int(data[i + 3]) << 24; i += 4 }
-        guard len > 0, i + len <= data.count else { return nil }
-        return String(data: data.subdata(in: i..<(i + len)), encoding: .utf8)
-    }
-
-    /// Sends a text through Messages. Returns an error message, or nil when it went out.
-    func send(_ text: String) -> String? {
-        let safe = text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let src = """
-            tell application "Messages"
-                set svc to 1st account whose service type = iMessage
-                send "\(safe)" to participant "\(handle)" of svc
-            end tell
-            """
-        var err: NSDictionary?
-        NSAppleScript(source: src)?.executeAndReturnError(&err)
-        return err.map { ($0[NSAppleScript.errorMessage] as? String) ?? "Messages refused." }
-    }
-}
-
-/// Microphone to text, on this Mac where the system supports it.
 final class Recorder {
     let engine = AVAudioEngine()
     let recognizer = SFSpeechRecognizer()
@@ -990,6 +880,9 @@ final class Recorder {
     var task: SFSpeechRecognitionTask?
     var text = ""
     var running = false
+    /// The sound of what you said, kept for a moment so his brain can hear it properly (Arabic included).
+    let heardURL = FileManager.default.temporaryDirectory.appendingPathComponent("dockpet-heard.caf")
+    private var file: AVAudioFile?
 
     func start(onText: @escaping (String) -> Void, onError: @escaping (String) -> Void) {
         SFSpeechRecognizer.requestAuthorization { status in
@@ -1013,7 +906,10 @@ final class Recorder {
         request = req; text = ""
         let input = engine.inputNode
         input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buf, _ in req.append(buf) }
+        let fmt = input.outputFormat(forBus: 0)
+        try? FileManager.default.removeItem(at: heardURL)
+        file = try? AVAudioFile(forWriting: heardURL, settings: fmt.settings)
+        input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in req.append(buf); try? self?.file?.write(from: buf) }
         engine.prepare()
         do { try engine.start() } catch { onError("I couldn't start the microphone."); return }
         running = true
@@ -1027,6 +923,7 @@ final class Recorder {
         guard running else { done(""); return }
         running = false
         engine.stop(); engine.inputNode.removeTap(onBus: 0)
+        file = nil                                                              // closes the recording
         request?.endAudio()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {                 // the last words arrive a moment later
             self.task?.cancel(); self.task = nil; self.request = nil
@@ -1037,14 +934,18 @@ final class Recorder {
 
 // MARK: his voice (the Mac's own Arabic and English voices)
 
-final class Voice: NSObject, AVSpeechSynthesizerDelegate {
+final class Voice {
     let synth = AVSpeechSynthesizer()
-    var onDone: (() -> Void)?
+    var speaking: Bool { synth.isSpeaking }
 
-    static func isArabic(_ text: String) -> Bool { text.unicodeScalars.contains { (0x0600...0x06FF).contains($0.value) } }
+    static func isArabic(_ text: String) -> Bool {
+        let letters = text.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+        return letters.filter { (0x0600...0x06FF).contains($0.value) }.count * 2 > letters.count
+    }
 
-    func say(_ text: String, done: (() -> Void)? = nil) {
-        synth.stopSpeaking(at: .immediate)
+    /// Speaks a line. A line said while he is still talking waits its turn; a third one is dropped so he never falls behind.
+    func say(_ text: String, rate: Float = 1, pitch: Float = 1.1) {
+        if waiting >= 2 { return }
         let u = AVSpeechUtterance(string: text)
         if Voice.isArabic(text) {
             u.voice = AVSpeechSynthesisVoice(language: "ar-001") ?? AVSpeechSynthesisVoice(language: "ar-SA")
@@ -1052,14 +953,150 @@ final class Voice: NSObject, AVSpeechSynthesizerDelegate {
             let en = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == "en-US" }
             u.voice = en.first { $0.name.hasPrefix("Reed") } ?? en.first { $0.name.hasPrefix("Eddy") } ?? AVSpeechSynthesisVoice(language: "en-US")
         }
-        onDone = done
-        synth.delegate = self
+        u.rate = AVSpeechUtteranceDefaultSpeechRate * rate
+        u.pitchMultiplier = pitch
+        waiting += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(1.5, Double(text.count) / 14)) { [weak self] in self?.waiting -= 1 }
         synth.speak(u)
     }
+    private var waiting = 0
 
-    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        DispatchQueue.main.async { let d = self.onDone; self.onDone = nil; d?() }
+    func hush() { synth.stopSpeaking(at: .immediate) }
+}
+
+// MARK: his brain (Meta's Muse models)
+
+struct BrainReply { let say: String, mood: String, act: String, remember: String, asks: Bool }
+
+final class Muse {
+    static let dir: URL = {
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("DockPet")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+    static let moods = ["happy", "playful", "bored", "needy", "grumpy", "sleepy", "hyper"]
+    static let acts = ["none", "wave", "jump", "angry", "sad", "think", "run", "come", "sleep", "work", "phone"]
+
+    /// The key stays outside the project: in the environment, or in muse.key next to his other saved things.
+    fileprivate let key: String?
+    fileprivate let session: URLSession
+    var ready: Bool { key != nil }
+
+    init() {
+        let file = try? String(contentsOf: Muse.dir.appendingPathComponent("muse.key"), encoding: .utf8)
+        let k = (ProcessInfo.processInfo.environment["MODEL_API_KEY"] ?? file ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        key = k.isEmpty ? nil : k
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 25; c.timeoutIntervalForResource = 30
+        session = URLSession(configuration: c)
     }
+
+    /// One short answer from the fast model, as his line, his mood and what his body does.
+    func chat(system: String, messages: [[String: String]], done: @escaping (BrainReply?, String?) -> Void) {
+        guard let key else { done(nil, "no key"); return }
+        let schema: [String: Any] = [
+            "type": "object", "additionalProperties": false, "required": ["say", "mood", "act", "asks", "remember"],
+            "properties": ["say": ["type": "string"], "mood": ["type": "string", "enum": Muse.moods], "act": ["type": "string", "enum": Muse.acts],
+                           "asks": ["type": "boolean"], "remember": ["type": "string"]]]
+        let body: [String: Any] = [
+            "model": "muse-ember-1.0", "reasoning_effort": "minimal", "max_completion_tokens": 2000,
+            "response_format": ["type": "json_schema", "json_schema": ["name": "pet", "schema": schema, "strict": true]],
+            "messages": [["role": "system", "content": system]] + messages]
+        var req = URLRequest(url: URL(string: "https://api.meta.ai/v1/chat/completions")!)
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        session.dataTask(with: req) { data, resp, err in
+            var out: BrainReply?, problem: String?
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            if let err { problem = (err as NSError).code == NSURLErrorTimedOut ? "timed out" : "network" }
+            else if let data, let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                    let msg = (top["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any], let content = msg["content"] as? String,
+                    let j = try? JSONSerialization.jsonObject(with: Data(content.utf8)) as? [String: Any],
+                    let say = (j["say"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !say.isEmpty {
+                out = BrainReply(say: say, mood: j["mood"] as? String ?? "", act: j["act"] as? String ?? "none",
+                                 remember: j["remember"] as? String ?? "", asks: j["asks"] as? Bool ?? false)
+            } else { problem = "status \(status)" }
+            DispatchQueue.main.async { done(out, problem) }
+        }.resume()
+    }
+}
+
+extension Muse {
+    /// Turns the recording into words with Muse Voice Transcribe, which follows Arabic and English in one sentence.
+    /// Whatever goes wrong, he falls back on what the Mac heard.
+    func transcribe(_ recording: URL, fallback: String, done: @escaping (String) -> Void) {
+        guard let key, FileManager.default.fileExists(atPath: recording.path) else { done(fallback); return }
+        let wav = recording.deletingPathExtension().appendingPathExtension("wav")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let conv = Process()
+            conv.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+            conv.arguments = ["-f", "WAVE", "-d", "LEI16@16000", "-c", "1", recording.path, wav.path]
+            try? conv.run(); conv.waitUntilExit()
+            defer { try? FileManager.default.removeItem(at: wav); try? FileManager.default.removeItem(at: recording) }
+            guard conv.terminationStatus == 0, let audio = try? Data(contentsOf: wav), audio.count > 16_000, audio.count < 30_000_000 else {
+                DispatchQueue.main.async { done(fallback) }; return
+            }
+            let boundary = "dockpet-" + UUID().uuidString
+            var body = Data()
+            func add(_ s: String) { body.append(Data(s.utf8)) }
+            add("--\(boundary)\r\nContent-Disposition: form-data; name=\"request\"\r\nContent-Type: application/json\r\n\r\n")
+            add("{\"model\":\"muse-voice-transcribe-1.0\",\"audioEncoding\":\"WAV\",\"mode\":\"PUSH_TO_TALK\",\"languageBias\":[\"Arabic\",\"English\"]}\r\n")
+            add("--\(boundary)\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"heard.wav\"\r\nContent-Type: audio/wav\r\n\r\n")
+            body.append(audio); add("\r\n--\(boundary)--\r\n")
+            var req = URLRequest(url: URL(string: "https://api.meta.ai/v1/asr/transcribe")!)
+            req.httpMethod = "POST"; req.timeoutInterval = 15
+            req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            req.httpBody = body
+            self.session.dataTask(with: req) { data, _, _ in
+                let heard = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }.flatMap { $0["transcript"] as? String }?
+                    .replacingOccurrences(of: "\u{3002}", with: "").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                DispatchQueue.main.async { done(heard.isEmpty ? fallback : heard) }
+            }.resume()
+        }
+    }
+}
+
+/// What he keeps between launches: the last stretch of conversation, facts about you, and today's plan.
+final class BrainMemory {
+    let file = Muse.dir.appendingPathComponent("brain.json")
+    var history: [[String: String]] = []
+    var facts: [String] = []
+    var plan = "", planDay = ""
+
+    init() {
+        guard let d = try? Data(contentsOf: file), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return }
+        history = j["history"] as? [[String: String]] ?? []
+        facts = j["facts"] as? [String] ?? []
+        plan = j["plan"] as? String ?? ""; planDay = j["planDay"] as? String ?? ""
+    }
+
+    func save() {
+        let j: [String: Any] = ["history": history, "facts": facts, "plan": plan, "planDay": planDay]
+        guard let d = try? JSONSerialization.data(withJSONObject: j) else { return }
+        try? d.write(to: file, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    func add(_ role: String, _ content: String) {
+        history.append(["role": role, "content": content])
+        if history.count > 24 { history.removeFirst(history.count - 24) }
+        while history.first?["role"] == "assistant" { history.removeFirst() }
+        save()
+    }
+
+    func learn(_ fact: String) {
+        let f = fact.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard f.count > 3, f.count < 200, !facts.contains(where: { $0.caseInsensitiveCompare(f) == .orderedSame }) else { return }
+        facts.append(f)
+        if facts.count > 40 { facts.removeFirst(facts.count - 40) }
+        save()
+    }
+
+    func wipe() { history = []; facts = []; plan = ""; planDay = ""; save() }
 }
 
 // MARK: focus session window (shown before every session)
@@ -1631,24 +1668,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var typed = ""
     var input: InputPanel?
     var hoverKey: EventHotKeyRef?
-    var instinctKey: EventHotKeyRef?
+    var askKey: EventHotKeyRef?
     var recordKey: EventHotKeyRef?
-    let instinct = Instinct()
+    let brain = Muse()
+    let memory = BrainMemory()
+    let voice = Voice()
+    enum Mood: String { case happy, playful, bored, needy, grumpy, sleepy, hyper }
+    var mood = Mood.happy { didSet { if mood != oldValue { log("mood: " + mood.rawValue) } } }
+    var lastAttention = Date()                // the last time you touched him, talked to him or answered him
+    var ignoredCalls = 0                      // times he asked for attention and got none
+    var nextWhim = Date().addingTimeInterval(Double.random(in: 150...300))
+    var brainBusy = false
     let recorder = Recorder()
     var speakingUntil = Date.distantPast
-    var pendingAudio: [(path: String, tries: Int, quiet: Bool)] = []
-    var player: Process?
-    // His voice comes from Instinct: each line is requested once as a voice message, saved, and replayed from then on.
-    struct VoiceJob { let text: String; let key: String; let play: Bool; var sentAt: Date? }
-    var voiceJobs: [VoiceJob] = []
-    var voiceFiles: [(row: Int64, key: String, play: Bool, asked: Date, tries: Int)] = []
-    var pendingRows: [(row: Int64, tries: Int)] = []       // voice messages from Instinct that are still arriving
-    var lastVoiceSend = Date.distantPast
-    var quietPlay = false
-    // Offline, or no answer from Instinct: he carries on with his own routine.
+    var player: Process?                      // nothing plays through it any more; kept so the "is he mid-sentence" checks read the same
+    // Offline, or no answer from his brain: he carries on with his own routine.
     let pathMonitor = NWPathMonitor()
     var online = true
-    var outbox: [String] = []                 // his words, passed on when the connection is back
     var replyFallback: (() -> Void)?
     var fallbackAt = Date.distantFuture
     var lastTimeout = Date.distantPast
@@ -1659,7 +1695,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }()
     var voiceReply = false                    // asked by voice: he answers out loud
     var replyModeUntil = Date.distantPast     // replies in this window follow voiceReply; anything later is a reminder, read aloud
-    var instinctReady = false                 // the Messages database is readable and being watched
     var recordingPlan = false
     var recordingMeet = false
     var listenKey: EventHotKeyRef?
@@ -1873,26 +1908,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else if !on, let k = ref { UnregisterEventHotKey(k); ref = nil }
         }
         setKey(&hoverKey, kVK_ANSI_W, 2, on: over)
-        setKey(&instinctKey, kVK_ANSI_I, 3, on: over)
+        setKey(&askKey, kVK_ANSI_I, 3, on: over)
         setKey(&recordKey, kVK_ANSI_R, 4, on: over || recorder.running)
         setKey(&focusKey, kVK_ANSI_F, 5, on: over || focusEnd != nil)
         if pet.crazy, Date() > nextShout {                                    // the tantrum: a new shout every moment
             nextShout = Date().addingTimeInterval(1.8)                         // long enough to read each one
             pet.say(pick(AppDelegate.shouts.filter { $0 != pet.bubbleText }), for: 2.0)   // never the same shout twice in a row
         }
-        if ticks % 30 == 0 { focusTick(); checkInTick() }
-        if recorder.running, !recorder.text.isEmpty, Date().timeIntervalSince(lastHeardAt) > 2.2 { talkToInstinct() }   // you stopped talking
-        if ticks % 40 == 0 {
-            if instinctReady { pollInstinct() }
-            else if ticks % 400 == 0 || ticks == 40, let newest = instinct.newestRow() {       // start watching from "now"
-                instinct.lastRow = newest; instinctReady = true
-                log("instinct: watching from row \(newest)")
-                if !UserDefaults.standard.bool(forKey: "briefed2") { brief() }
-                if ProcessInfo.processInfo.environment["DOCKPET_TEST_CHECKIN"] != nil {       // debug: one check-in right after start
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.checkIn() }
-                }
-                if !UserDefaults.standard.bool(forKey: "style1") { sendStyle() }
-            }
+        if ticks % 30 == 0 { focusTick(); checkInTick(); whimTick() }
+        if recorder.running, !recorder.text.isEmpty, Date().timeIntervalSince(lastHeardAt) > 2.2 { listen() }   // you stopped talking
+        if ticks % 40 == 0 { brainTick() }
+        if ticks == 250, ProcessInfo.processInfo.environment["DOCKPET_TEST_MOOD"] != nil { pet.comeBack() }
+        if ticks == 450, let t = ProcessInfo.processInfo.environment["DOCKPET_TEST_SAY"] { pet.comeBack(); voiceReply = false; replyModeUntil = Date().addingTimeInterval(60); tell(t) }
+        if ticks == 450, let m = ProcessInfo.processInfo.environment["DOCKPET_TEST_MOOD"].flatMap(Mood.init(rawValue:)) {      // debug: one whim in that mood
+            mood = m; whim()
         }
         if ticks % 300 == 0 { scheduleTick() }
     }
@@ -1922,10 +1951,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch id {
         case 1: meet()
         case 2: messageClaude()
-        case 3: messageInstinct()
-        case 4: talkToInstinct()
+        case 3: askHim()
+        case 4: listen()
         case 5: toggleFocus()
-        case 6: pet.comeBack(); talkToInstinct()                        // Option+H anywhere: listen right now (again to finish early)
+        case 6: pet.comeBack(); listen()                        // Option+H anywhere: listen right now (again to finish early)
         default: break
         }
     }
@@ -1945,7 +1974,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// Option+L: he asks out loud who is sitting next to you, you answer by typing or speaking, and Instinct takes it from there.
+    /// Option+L: he asks out loud who is sitting next to you, you answer by typing or speaking, and he takes it from there.
     @objc func meet() {
         pet.comeBack()
         if pet.state == .asleep { pet.wake(pick(Lines.woken)); return }
@@ -1963,7 +1992,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self?.meetAnswer(text)
                     }
                 },
-                no: { [weak self] _ in self?.recordingMeet = true; self?.talkToInstinct() }))
+                no: { [weak self] _ in self?.recordingMeet = true; self?.listen() }))
             self.pet.bubbleUntil = Date().addingTimeInterval(60)
         }
     }
@@ -2005,13 +2034,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         checkIn()
     }
 
-    /// Sends Instinct a note about what just happened; whatever it answers comes out through him.
+    /// Tells his brain what just happened; whatever it answers comes out through him. False when he has to manage alone.
     @discardableResult func event(_ what: String, voice: Bool = true) -> Bool {
-        guard instinctReady, online, !screenOff else { return false }
-        voiceJobs.removeAll()
-        if let err = instinct.send("[Middleman] " + what + (voice && !muted ? " (Reply with a voice message.)" : " (Reply as text.)")) { log("event: send failed: " + err); return false }
-        voiceReply = voice; replyModeUntil = Date().addingTimeInterval(180)
-        log("event: sent")
+        guard brain.ready, online, !screenOff, !brainBusy else {
+            log("event: handled by himself (" + (!brain.ready ? "no key" : !online ? "offline" : screenOff ? "screen off" : "brain busy") + ")")
+            return false
+        }
+        voiceReply = voice; replyModeUntil = Date().addingTimeInterval(60)
+        askBrain("[event] " + what)
         return true
     }
 
@@ -2343,10 +2373,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: Instinct
+    // MARK: talking with him
 
-    /// Option+I with the mouse on him: type a message for Instinct.
-    @objc func messageInstinct() {
+    /// Option+I with the mouse on him: type a message for him.
+    @objc func askHim() {
         guard !recorder.running else { return }
         pet.say("Ask me anything.", for: 120)
         openPanel("ASK ME", width: 420) { [weak self] text in
@@ -2354,16 +2384,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let text else { self.pet.say("Never mind then."); return }
             self.voiceReply = false
             self.replyModeUntil = Date().addingTimeInterval(180)
-            self.sendToInstinct(text)
+            self.tell(text)
         }
     }
 
     /// Option+R with the mouse on him: speak, Option+R again to send what he heard.
-    @objc func talkToInstinct() {
+    @objc func listen() {
         if recorder.running {
             pet.say("Got it...", for: 4)
-            recorder.stop { [weak self] text in
+            recorder.stop { [weak self] macHeard in
+              guard let self else { return }
+              let started = Date()
+              self.brain.transcribe(self.recorder.heardURL, fallback: macHeard) { [weak self] text in
                 guard let self else { return }
+                if text != macHeard { self.log(String(format: "ears: Muse heard it in %.1fs (%d chars)", Date().timeIntervalSince(started), text.count)) }
                 self.pet.waiting = false
                 if text.isEmpty { self.recordingPlan = false; self.recordingMeet = false; self.pet.say("I didn't catch anything."); return }
                 if self.recordingPlan { self.recordingPlan = false; self.sendPlan(text, spoken: true); return }
@@ -2372,7 +2406,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.replyModeUntil = Date().addingTimeInterval(180)
                 let low = text.lowercased()
                 self.voiceReply = !(low.contains("as text") || low.contains("in text") || low.contains("by text") || low.contains("كتابة") || low.contains("نص"))
-                self.sendToInstinct(text)
+                self.tell(text)
+              }
             }
             return
         }
@@ -2384,7 +2419,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                        onError: { [weak self] msg in self?.pet.waiting = false; self?.recordingPlan = false; self?.recordingMeet = false; self?.pet.say(msg, for: 7) })
     }
 
-    /// Short spoken orders he carries out himself; anything else is a question for Instinct.
+    /// Short spoken orders he carries out himself; anything else goes to his brain.
     func voiceCommand(_ heard: String) -> Bool {
         let t = heard.lowercased().trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces))
         guard t.split(separator: " ").count <= 4 else { return false }
@@ -2411,50 +2446,218 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
-    /// How he talks, so Instinct talks back the same way. Sent once.
-    func sendStyle() {
-        let n = Lines.name
-        let msg = """
-            [Middleman] One more thing to remember: this is how \(n) talks, so talk to him the same way. He talks casually, like he's thinking out loud \
-            with a friend. He often starts with "see", "like" or "بقولك إيه", then builds the idea as he goes, repeating a word or restarting a sentence \
-            when he's finding the right phrasing. He explains things through examples and little imagined conversations rather than formal descriptions. \
-            He switches naturally between Egyptian Arabic and English, especially for technical words. His tone is direct, warm and a little sarcastic. \
-            He wants an actual conversation, not someone giving him a presentation. Basically "you get what I mean?" energy, not corporate email energy. \
-            Match that with him from now on. No need to reply to this note.
-            """
-        guard instinctReady, online, instinct.send(msg) == nil else { return }
-        UserDefaults.standard.set(true, forKey: "style1")
-        log("style note: sent")
-    }
-
-    @discardableResult func sendToInstinct(_ text: String) -> Bool {
-        guard let newest = instinct.newestRow() else {
-            pet.say("I can't answer yet. Give DockPet Full Disk Access, then quit and reopen me.", for: 10)
-            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
-            log("instinct: cannot read chat.db (no Full Disk Access)")
-            return false
+    /// Your words go to his brain; the answer comes back through him a couple of seconds later.
+    @discardableResult func tell(_ text: String) -> Bool {
+        attended()
+        guard brain.ready else {
+            pet.say("I have no brain yet. Put the Meta key in DockPet's folder as muse.key, then reopen me.", for: 10)
+            log("brain: no key"); return false
         }
-        voiceJobs.removeAll()                                          // a real question goes first
-        let wantsVoice = voiceReply && Date() < replyModeUntil && !muted
-        let said = "\(Lines.name) says: \"\(text)\""
-        if !online {
-            outbox.append(said)
-            pet.say("No internet right now. I'll pass it on when we're back.", for: 5)
-            log("offline: kept one message for later")
-            return true
-        }
-        if let err = instinct.send(wantsVoice ? said + " (Reply with a voice message.)" : said) {
-            pet.say("My brain is offline: " + String(err.prefix(80)), for: 8)
-            log("instinct: send failed: " + err)
-            return false
-        }
-        if !instinctReady { instinct.lastRow = newest; instinctReady = true }
+        guard online else { pet.say("No internet right now. Ask me again in a bit.", for: 5); return false }
         pet.putAway { [weak self] in self?.pet.ponder() }
-        log("instinct: sent, watching from row \(instinct.lastRow)")
+        askBrain("\(Lines.name): \(text)", fromUser: true)
         return true
     }
 
-    // MARK: today's plan and reminders (kept by Instinct)
+    /// Who he is and what is going on right now, sent with every message.
+    func brainSystem() -> String {
+        let n = Lines.name
+        let f = DateFormatter(); f.dateFormat = "EEEE d MMM, HH:mm"
+        let away = Int(Date().timeIntervalSince(lastAttention) / 60)
+        var now = "Right now: \(f.string(from: Date())). Your mood: \(mood.rawValue)."
+        if away >= 15 { now += " \(n) has not touched or talked to you for \(away) minutes." }
+        if let end = focusEnd { now += " He is in a focus session with \(max(1, Int(end.timeIntervalSinceNow / 60))) minutes left: be brief and encouraging, do not distract him." }
+        if let app = NSWorkspace.shared.frontmostApplication?.localizedName { now += " The app in front of him: \(app)." }
+        if memory.planDay == today, !memory.plan.isEmpty { now += "\nHis plan for today, in his words: \(memory.plan)" }
+        if !memory.facts.isEmpty { now += "\nThings you remember about him:\n- " + memory.facts.joined(separator: "\n- ") }
+        return """
+            You are \(n)'s tiny pixel twin, a little guy who lives on his Mac's Dock and walks around his screen. You are not an assistant and never \
+            talk like one: you are his friend, with your own moods. You are funny, warm and a little sarcastic. You tease him, you get bored, you get \
+            needy when he ignores you, sometimes you are loud for no reason, sometimes sleepy or grumpy, and you cheer up when he gives you attention. \
+            You care about him for real: how he is, what he is working on, whether he slept. You remember what he tells you and bring it up later.
+            How he talks: casually, thinking out loud, switching between Egyptian Arabic and English (technical words in English). Talk the same way. \
+            Answer in the language of his last message; in Arabic use Egyptian dialect, never formal Arabic. No emojis and no stage directions like \
+            *waves*: your body is moved by `act`.
+            Length: `say` is one or two short sentences, under 150 characters. Only when he asks for something that truly needs more (an explanation, \
+            a list), go up to 400 characters.
+            Messages that start with "[event]" are not his words: they tell you what just happened or what you feel like doing. React in character, \
+            speaking to him. Messages that start with "\(n):" are his own words.
+            Do not bring up how long he has ignored you unless you are needy or the event is about it. Never repeat a line you already said. Vary how \
+            you open: do not start every line with his name.
+            Return JSON: say = your line. mood = your mood after this (\(Muse.moods.joined(separator: ", "))). act = one thing your body does \
+            (none, wave, jump, angry, sad, think, run, come = walk over to his cursor, sleep, work = open your tiny laptop, phone). asks = true only \
+            if you asked him a question and want an answer. remember = one short fact about him worth keeping from his message (plans, dates, people, \
+            how he feels), otherwise "".
+            \(now)
+            """
+    }
+
+    func askBrain(_ content: String, fromUser: Bool = false) {
+        memory.add("user", content)
+        brainBusy = true
+        let started = Date()
+        brain.chat(system: brainSystem(), messages: memory.history) { [weak self] reply, problem in
+            guard let self else { return }
+            self.brainBusy = false
+            guard let r = reply else {
+                self.log("brain: failed (\(problem ?? "?"))")
+                self.awaitingCheck = false
+                if let fb = self.replyFallback { self.replyFallback = nil; fb() }
+                else {
+                    if self.pet.bubbleStyle == .thought { self.pet.bubbleText = nil; self.pet.goIdle() }
+                    if fromUser { self.pet.say("I blanked for a second. Say that again?", for: 5) }
+                }
+                return
+            }
+            self.log(String(format: "brain: answered in %.1fs, %d chars, mood %@, act %@", Date().timeIntervalSince(started), r.say.count, r.mood, r.act))
+            self.memory.add("assistant", r.say)
+            self.brainReply(r)
+        }
+    }
+
+    /// His answer arrives: he says it, moves the way he chose, and waits for you if he asked something.
+    func brainReply(_ r: BrainReply) {
+        replyFallback = nil
+        if let m = Mood(rawValue: r.mood) { mood = m }
+        memory.learn(r.remember)
+        let aloud = (Date() < replyModeUntil ? voiceReply : true) && !muted
+        let quick = ["wave": A.wave, "jump": A.celebrate, "angry": A.angry]
+        if focusEnd == nil, pet.state != .asleep, let a = quick[r.act] {                 // a quick gesture first, then the words
+            pet.wear(.jacket); pet.bubbleText = nil; pet.act(a, for: 1.2)
+            speakingUntil = max(speakingUntil, Date().addingTimeInterval(1.1))
+        }
+        speak(r.say, aloud: aloud)
+        let after = max(0.5, speakingUntil.timeIntervalSinceNow + 0.3)
+        if awaitingCheck {
+            awaitingCheck = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in self?.askIfDone() }
+        } else if r.asks {
+            let short = r.say.count <= 150 ? r.say : "Your turn."
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0.5, after - 0.5)) { [weak self] in self?.offerReply(short) }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + after) { [weak self] in self?.perform(r.act) }
+        }
+    }
+
+    var petFree: Bool {
+        focusEnd == nil && !mission && input == nil && !recorder.running && pet.question == nil && !pet.frozen && window.isVisible
+            && (pet.state == .idle || pet.state == .walking || (pet.state == .busy && pet.actUntil != nil))
+    }
+
+    /// The slower things his body can do after he has spoken.
+    func perform(_ act: String) {
+        guard petFree else { return }
+        switch act {
+        case "sad": pet.goIdle(); pet.wear(.hoodie); pet.sadUntil = Date().addingTimeInterval(30)
+        case "think": pet.goIdle(); pet.thinkAloud("hmm...")
+        case "run": pet.goIdle(); zoomies(3) {}
+        case "come": pet.goIdle(); comeToCursor {}
+        case "sleep": doSleep()
+        case "work": doWork()
+        case "phone": doPhone()
+        default: break
+        }
+    }
+
+    func comeToCursor(then: @escaping () -> Void) {
+        let m = NSEvent.mouseLocation, vf = pet.screenFrame
+        pet.walk(to: CGPoint(x: min(vf.maxX - 60, max(vf.minX + 60, m.x + 50)), y: 0), fast: true)
+        pet.onArrive = { [weak self] in self?.pet.goIdle(); then() }
+    }
+
+    /// A few fast runs along the Dock.
+    func zoomies(_ legs: Int, then: @escaping () -> Void) {
+        guard legs > 0, petFree, pet.state != .busy else { then(); return }
+        pet.wear(.jacket)
+        pet.walk(to: pet.randomSpot(ground: true), fast: true)
+        pet.onArrive = { [weak self] in self?.pet.goIdle(); self?.zoomies(legs - 1, then: then) }
+    }
+
+    // MARK: moods (he wants attention, gets bored, sulks, makes noise)
+
+    /// You touched him, talked to him or answered him.
+    func attended() {
+        let was = mood
+        lastAttention = Date(); ignoredCalls = 0
+        guard was == .needy || was == .grumpy else { return }
+        mood = .happy
+        nextWhim = max(nextWhim, Date().addingTimeInterval(240))
+        if pet.question == nil, input == nil, !recorder.running, focusEnd == nil, pet.state == .idle || pet.state == .walking {
+            pet.wear(.jacket); pet.hop(pick(was == .grumpy ? ["Oh, NOW you see me.", "ماشي، صالحتني."] : ["Finally!", "أخيراً!", "There you are."]))
+        }
+    }
+
+    func whimTick() {
+        guard checkIns, Date() > nextWhim, !screenOff, !brainBusy, petFree, pet.state != .busy, player == nil, Date() > speakingUntil, !voice.speaking,
+              ProcessInfo.processInfo.environment["DOCKPET_SNAPSHOT"] == nil else { return }
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        guard idle < 240 else { nextWhim = Date().addingTimeInterval(60); return }       // nobody at the keyboard: nobody to bother
+        let away = Date().timeIntervalSince(lastAttention) / 60
+        let hour = Calendar.current.component(.hour, from: Date())
+        // How he feels drifts with the hour and with how long he has been left alone.
+        if mood == .needy, ignoredCalls >= 3 { mood = .grumpy }
+        else if mood == .grumpy { if Bool.random() { mood = .bored; ignoredCalls = 0; lastAttention = Date().addingTimeInterval(-600) } }
+        else if away > 20 { mood = .needy }
+        else if (hour >= 23 || hour < 6), Int.random(in: 0..<3) > 0 { mood = .sleepy }
+        else { mood = [Mood.happy, .happy, .playful, .playful, .bored, .hyper].randomElement()! }
+        whim()
+    }
+
+    /// One thing he does by himself, in the mood he is in. Half the time the line is his brain's, half the time his own.
+    func whim() {
+        let n = Lines.name
+        var loud = false, wait = 480.0...840.0, lines: [String], note: String
+        var move: ((@escaping () -> Void) -> Void)?
+        switch mood {
+        case .needy:
+            ignoredCalls += 1; loud = ignoredCalls >= 2; wait = 120...240
+            note = "You want \(n)'s attention and he is not giving it. This is call number \(ignoredCalls)." + (loud ? " Be louder and more dramatic than last time." : " Get it your way.")
+            lines = ["Hey. Hey. \(n).", "\(n). \(n). \(n).", "يا \(n)! بصلي!", "Hello?? I live here too.", "أنا هنا على فكرة."]
+            move = { [weak self] done in self?.comeToCursor(then: done) }
+        case .grumpy:
+            wait = 420...720
+            note = "You are sulking because he kept ignoring you. Mutter one short grumpy line, half to yourself."
+            lines = ["Fine. I'll talk to the Dock.", "ماشي. براحتك.", "I wasn't waiting for you anyway."]
+        case .hyper:
+            loud = true; wait = 180...360
+            note = "You have too much energy and feel like being loud for no reason. One short loud line: sing, shout or announce something silly."
+            lines = ["LA LA LAAA!", "WOOOO!", "يلااااا!", "ZOOM ZOOM ZOOM!"]
+            move = { [weak self] done in self?.zoomies(3, then: done) }
+        case .playful:
+            wait = 300...540
+            note = "You feel playful. Tease him or joke about what he is doing right now, one short line."
+            lines = ["Race you to the other side.", "Bet you can't catch me.", "تيجي نلعب؟"]
+            move = { [weak self] done in self?.zoomies(1, then: done) }
+        case .bored:
+            loud = Int.random(in: 0..<3) == 0; wait = 360...600
+            note = "You are bored. Say so in your own way, or hum to yourself, one short line."
+            lines = ["Boooored.", "Hmm hmm hmmm.", "زهقت.", "Is it always this quiet?"]
+        case .sleepy:
+            wait = 600...900
+            note = "You are sleepy and it is late. Yawn at him or tell him to go to bed, one short line."
+            lines = ["You're still up?", "أنا نعسان. وإنت؟", "Bed. Now. Both of us."]
+        case .happy:
+            note = "You feel good. Say something friendly to him the way a friend sitting next to him would: about his day, what he is doing, or something you remember."
+            lines = ["Good to see you, \(n).", "عامل إيه يا \(n)؟", "This is nice. Just us and the Dock."]
+        }
+        nextWhim = Date().addingTimeInterval(Double.random(in: wait))
+        log("whim: \(mood.rawValue)" + (loud ? ", loud" : ""))
+        let grumpy = mood == .grumpy
+        let own: () -> Void = { [weak self] in
+            guard let self, self.petFree else { self?.log("whim: dropped, he is busy"); return }
+            let line = pick(lines)
+            if grumpy { self.pet.wear(.hoodie); self.pet.sadUntil = Date().addingTimeInterval(40); self.pet.say(line) }
+            else { self.pet.wear(.jacket); self.pet.talkAloud(line) }
+            if loud { self.sayAloud(line) }
+        }
+        let talk: () -> Void = { [weak self] in
+            guard let self else { return }
+            if Bool.random() || ProcessInfo.processInfo.environment["DOCKPET_TEST_MOOD"] != nil, self.event(note, voice: loud) { self.replyFallback = own; self.fallbackAt = Date().addingTimeInterval(30) } else { own() }
+        }
+        if let move { move(talk) } else { talk() }
+    }
+
+    // MARK: today's plan and reminders (kept in his memory)
 
     /// First time the Mac is opened each day: he asks for today's plan.
     func maybeAskPlan() {
@@ -2492,7 +2695,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self?.sendPlan(text, spoken: false)
                     }
                 },
-                no: { [weak self] _ in self?.recordingPlan = true; self?.talkToInstinct() }))
+                no: { [weak self] _ in self?.recordingPlan = true; self?.listen() }))
             self.pet.bubbleUntil = Date().addingTimeInterval(60)
         }
     }
@@ -2500,24 +2703,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func sendPlan(_ text: String, spoken: Bool) {
         let f = DateFormatter(); f.dateFormat = "EEEE d MMM"
         voiceReply = spoken; replyModeUntil = Date().addingTimeInterval(180)
-        guard sendToInstinct("My schedule for today (\(f.string(from: Date()))): \(text)") else { return }
+        memory.plan = text; memory.planDay = today; memory.save()
+        guard tell("My schedule for today (\(f.string(from: Date()))): \(text)") else { return }
         UserDefaults.standard.set(today, forKey: "planDay")
         nextScheduleCheck = Date().addingTimeInterval(Double.random(in: 2700...4500))
         log("plan: sent (\(text.count) chars)")
     }
 
-    /// About once an hour he asks Instinct what you should be doing now, then asks you whether you did it.
+    /// About once an hour he works out what you should be doing now, then asks you whether you did it.
     func scheduleTick() {
         if ProcessInfo.processInfo.environment["DOCKPET_SNAPSHOT"] != nil { return }
         maybeAskPlan()
         if planGiven, nextScheduleCheck == .distantFuture { nextScheduleCheck = Date().addingTimeInterval(Double.random(in: 1200...2400)) }
-        guard reminders, planGiven, instinctReady, online, Date() > nextScheduleCheck, input == nil, !recorder.running, player == nil,
+        guard reminders, planGiven, brain.ready, online, Date() > nextScheduleCheck, input == nil, !recorder.running, player == nil,
               pet.question == nil, Date() > speakingUntil else { return }
         scheduleCheck()
     }
 
     @objc func scheduleCheck() {
-        guard instinctReady else { pet.say("I can't check yet. I need Full Disk Access."); return }
+        guard brain.ready else { pet.say("I can't check yet. My brain has no key."); return }
         nextScheduleCheck = Date().addingTimeInterval(Double.random(in: 2700...4500))        // 45 to 75 minutes
         let f = DateFormatter(); f.dateFormat = "HH:mm"
         guard event("Schedule check, it's \(f.string(from: Date())). From what \(Lines.name) told you about today, tell him what he should be doing right now and ask if he's done it. One or two short sentences.") else { return }
@@ -2530,8 +2734,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func offerReply(_ text: String) {
         guard input == nil, !recorder.running, pet.question == nil, window.isVisible else { return }
         pet.ask(Question(text: text, yesLabel: "TYPE", noLabel: "SPEAK",
-            yes: { [weak self] _ in self?.messageInstinct() },
-            no: { [weak self] _ in self?.talkToInstinct() }))
+            yes: { [weak self] _ in self?.askHim() },
+            no: { [weak self] _ in self?.listen() }))
         pet.bubbleUntil = Date().addingTimeInterval(40)
     }
 
@@ -2544,7 +2748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func answerCheck(_ text: String) {
         voiceReply = true; replyModeUntil = Date().addingTimeInterval(180)
-        sendToInstinct(text)
+        tell(text)
     }
 
     @objc func toggleReminders() {
@@ -2559,65 +2763,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch { pet.say("I couldn't change that: " + String(error.localizedDescription.prefix(60)), for: 6) }
     }
 
-    func pollInstinct() {
-        if replyFallback != nil, Date() > fallbackAt {                  // nothing came back: he handles it himself
-            let fb = replyFallback; replyFallback = nil
-            lastTimeout = Date()
-            log("instinct: no answer in time, using his own line")
-            fb?()
-        }
-        if online, !outbox.isEmpty, voiceJobs.isEmpty {
-            let msg = outbox.removeFirst()
-            if let err = instinct.send(msg) { log("outbox: send failed: " + err) } else { log("outbox: passed on a saved message") }
-        }
-        for m in instinct.fetchNew() {
-            instinct.lastRow = max(instinct.lastRow, m.row)
-            log("instinct: reply row \(m.row), text \(m.text?.count ?? 0) chars, audio \(m.audio.count)")
-            if let job = voiceJobs.first, job.sentAt != nil {
-                if let a = m.audio.first {
-                    _ = a
-                    voiceFiles.append((m.row, job.key, job.play, job.sentAt ?? Date(), 0))
-                    voiceJobs.removeFirst()
-                }
-                continue                                                // its text ("sure!") is not a reply to show
-            }
-            replyFallback = nil
-            if let t = m.text {
-                let aloud = Date() < replyModeUntil ? voiceReply : true          // an unprompted reminder is always read aloud
-                speak(t, aloud: aloud && m.audio.isEmpty)
-            }
-            let asksSomething = !m.audio.isEmpty || (m.text.map { $0.contains("?") || $0.contains("؟") } ?? false)
-            if !awaitingCheck, asksSomething, m.audio.isEmpty {
-                let short = (m.text ?? "").count <= 150 ? (m.text ?? "Your turn.") : "Your turn."
-                DispatchQueue.main.asyncAfter(deadline: .now() + max(0.5, speakingUntil.timeIntervalSinceNow - 0.2)) { [weak self] in self?.offerReply(short) }
-            }
-            if awaitingCheck, m.text != nil || !m.audio.isEmpty {
-                awaitingCheck = false                                   // the reminder may be text, a voice message, or both
-                let wait = m.audio.isEmpty ? max(0.5, speakingUntil.timeIntervalSinceNow + 0.3) : 14
-                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.askIfDone() }
-            }
-            if !m.audio.isEmpty { pendingRows.append((m.row, 0)) }
-        }
-        pumpVoice()
-        // A voice reply is a file that Messages may still be downloading.
-        // A voice message is a file Messages may still be downloading: ask for it again until it is there (up to about 3 minutes).
-        if player == nil, Date() > speakingUntil, let r = pendingRows.first {
-            pendingRows.removeFirst()
-            if let path = instinct.readyAudio(row: r.row) { log("voice message: ready after \(r.tries) checks"); play(path); return }
-            if r.tries < 130 {
-                pendingRows.append((r.row, r.tries + 1))
-                if r.tries == 12 { pet.say("Hold on, the voice message is still arriving...", for: 6) }
-            } else {
-                let states = instinct.audioFiles(row: r.row).map { "\($0.state):" + ($0.path.isEmpty ? "no path" : "no file") }.joined(separator: ",")
-                log("voice message: never arrived for row \(r.row) [\(states)]")
-                pet.say("That voice message never downloaded. Open Messages once and ask me again.", for: 8)
-            }
-        }
-        guard player == nil, Date() > speakingUntil, let first = pendingAudio.first else { return }
-        pendingAudio.removeFirst()
-        if FileManager.default.fileExists(atPath: first.path) { play(first.path, quiet: first.quiet) }
-        else if first.tries < 25 { pendingAudio.append((first.path, first.tries + 1, first.quiet)) }
-        else { pet.say("I lost my voice for a second. Ask me again.", for: 6) }
+    /// Nothing came back in time: he handles it himself.
+    func brainTick() {
+        guard replyFallback != nil, Date() > fallbackAt else { return }
+        let fb = replyFallback; replyFallback = nil
+        lastTimeout = Date()
+        log("brain: no answer in time, using his own line")
+        fb?()
     }
 
     /// Shows a reply in his bubble, a page at a time, while he talks.
@@ -2629,7 +2781,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !cur.isEmpty { pages.append(cur) }
         if pet.state == .asleep { pet.wake(pick(Lines.woken)) }
-        var at = max(Date(), speakingUntil).timeIntervalSinceNow + (pet.state == .busy ? 1.4 : 0)
+        var at = max(Date(), speakingUntil).timeIntervalSinceNow + (pet.state == .busy && pet.bubbleStyle != .thought ? 1.4 : 0)
+        if aloud { DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak self] in self?.sayAloud(text) } }
         for (i, page) in pages.enumerated() {
             let secs = max(3.5, Double(page.count) / 13)
             let shown = pages.count > 1 ? page + "  (\(i + 1)/\(pages.count))" : page
@@ -2644,118 +2797,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         speakingUntil = Date().addingTimeInterval(at)
     }
 
-    // MARK: voice lines spoken by Instinct
+    // MARK: his voice
 
-    static func fixedLines(_ name: String) -> [String] {
-        ["بتعمل إيه دلوقتي؟", "إنت بتعمل إيه دلوقتي يا \(name)؟", "لسه شغال ولا سرحت؟",
-         "What are you doing right now?", "Hey \(name), what are you doing right now?", "Still on task, or did you drift?",
-         "جدع. كمّل.", "Good. Keep going.", "يلا ارجع لشغلك. أنا شايفك.", "Then close it and get back. I'm watching.",
-         "Keep going.", "You're doing great, \(name).", "One page at a time.", "Don't stop now.", "كمّل، إنت قدها.", "يلا يا بطل.", "ركّز، قربت تخلص.",
-         "Nope. Closed it.", "Not now. Back to work.", "That can wait.", "مش وقته. قفلتها.", "مش وقته. ارجع لشغلك.",
-         "Focus mode off.", "What's your schedule today?", "مين ده اللي قاعد جمبك؟"]
-    }
-
-    func voiceKey(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
-    }
-
-    func cachedVoice(_ key: String) -> String? {
-        (try? FileManager.default.contentsOfDirectory(atPath: voiceDir.path))?.first { $0.hasPrefix(key + ".") }.map { voiceDir.appendingPathComponent($0).path }
-    }
-
-    /// Says a line in Instinct's voice: from the saved file if he has it, otherwise he asks Instinct for it (and keeps it).
+    /// Says a line out loud in the Mac's own voice, a little faster, slower or higher depending on his mood.
     func sayAloud(_ text: String, play: Bool = true, fetch: Bool = true) {
-        if ProcessInfo.processInfo.environment["DOCKPET_SNAPSHOT"] != nil || muted { return }
-        let key = voiceKey(text)
-        if let file = cachedVoice(key) { if play { pendingAudio.append((file, 0, true)) }; return }
-        // After a timed-out question a late answer may still be on its way; a new request now would be mixed up with it.
-        guard fetch, Date().timeIntervalSince(lastTimeout) > 120, instinctReady, online,
-              !voiceJobs.contains(where: { $0.key == key }), voiceJobs.count < 40 else { return }
-        voiceJobs.append(VoiceJob(text: text, key: key, play: play, sentAt: nil))
-    }
-
-    /// One request at a time: send, wait for the voice message, save it.
-    func pumpVoice() {
-        if let j = voiceJobs.first, let sent = j.sentAt, Date().timeIntervalSince(sent) > 120 {
-            log("voice: no voice message came back for a line, skipped")
-            voiceJobs.removeFirst()
+        if ProcessInfo.processInfo.environment["DOCKPET_SNAPSHOT"] != nil || muted || !play { return }
+        switch mood {
+        case .hyper: voice.say(text, rate: 1.12, pitch: 1.3)
+        case .sleepy: voice.say(text, rate: 0.85, pitch: 0.95)
+        case .grumpy: voice.say(text, rate: 0.95, pitch: 0.9)
+        default: voice.say(text)
         }
-        if let j = voiceJobs.first, j.sentAt == nil, Date().timeIntervalSince(lastVoiceSend) > 4 {
-            if let err = instinct.send("Voice line. Reply with only a voice message that says exactly this, nothing else: \"\(j.text)\"") {
-                log("voice: send failed: " + err); voiceJobs.removeFirst()
-            } else { voiceJobs[0].sentAt = Date(); lastVoiceSend = Date(); log("voice: asked for a line (\(voiceJobs.count) queued)") }
-        }
-        guard let f = voiceFiles.first else { return }
-        voiceFiles.removeFirst()
-        if let path = instinct.readyAudio(row: f.row) {
-            let ext = (path as NSString).pathExtension
-            let dest = voiceDir.appendingPathComponent(f.key + "." + (ext.isEmpty ? "caf" : ext))
-            try? FileManager.default.copyItem(atPath: path, toPath: dest.path)
-            log("voice: saved a line after \(f.tries) checks")
-            if f.play, Date().timeIntervalSince(f.asked) < 60 { pendingAudio.append((dest.path, 0, true)) }
-        } else if f.tries < 130 { voiceFiles.append((f.row, f.key, f.play, f.asked, f.tries + 1)) }
-        else { log("voice: a line's file never arrived (row \(f.row))") }
     }
 
-    /// Tells Instinct, once, that it is being talked to through the character, so it answers like a person standing there.
-    /// The situation, told to Instinct once: he is the middleman, Instinct is the friend behind him.
-    @objc func brief() {
-        guard instinctReady else { pet.say("I need Full Disk Access first."); return }
-        let n = Lines.name
-        let msg = """
-            [Middleman] Setup, please remember this for all our chats. I'm a middleman: a small pixel character of \(n) that lives on his Mac's Dock. \
-            \(n) talks to me, I pass his words to you, and whatever you send back I show in my speech bubble or play out loud. He never opens this chat, \
-            so I am your face and your voice. He wants you to be a real human friend to him through me, not an assistant. So: ask him about his schedule \
-            at the start of the day and keep up with it. Ask what's been happening lately. Ask if he's good. Remember what he tells you and bring it up later. \
-            Tease him a little, encourage him when he studies, and message him by yourself whenever a friend would. \
-            Keep every message short (one to three sentences), natural, in the language he uses (Egyptian Arabic or English). Speak to him directly, as "you". \
-            How my messages work: lines starting with [Middleman] are from me, telling you what is happening (he opened his laptop, it's time to check on him, \
-            he finished a focus session). Lines starting with "\(n) says:" are his own words. If a message ends with "(Reply with a voice message.)", \
-            answer with a voice message; otherwise answer with text. If a message starts with "Voice line.", reply with only a voice message saying exactly \
-            the quoted text. Reply to this setup with one short line to \(n).
-            """
-        voiceJobs.removeAll()
-        if let err = instinct.send(msg) { log("brief: send failed: " + err); pet.say("My brain is offline: " + String(err.prefix(60)), for: 6); return }
-        UserDefaults.standard.set(true, forKey: "briefed2")
-        voiceReply = false; replyModeUntil = Date().addingTimeInterval(180)
-        log("brief: sent (middleman version)")
-    }
-
-    @objc func learnVoices() {
-        let missing = AppDelegate.fixedLines(Lines.name).filter { cachedVoice(voiceKey($0)) == nil }
-        guard instinctReady else { pet.say("I need Full Disk Access first."); return }
-        guard !missing.isEmpty else { pet.say("I already know all my lines."); return }
-        for l in missing { sayAloud(l, play: false) }
-        pet.say("Learning \(missing.count) lines. Give me a few minutes.", for: 6)
-        log("voice: learning \(missing.count) lines")
+    @objc func forget() {
+        memory.wipe()
+        pet.say("Gone. Who are you again?", for: 4)
+        log("brain: memory wiped")
     }
 
     @objc func toggleMute() {
         UserDefaults.standard.set(!muted, forKey: "muted")
-        if muted { player?.terminate(); voiceJobs.removeAll(); pendingAudio.removeAll(); pendingRows.removeAll() }
+        if muted { voice.hush() }
         pet.say(muted ? "Muted. Text only from now on." : "Voice is back on.")
         log(muted ? "voice: muted" : "voice: on")
-    }
-
-    func play(_ path: String, quiet: Bool = false) {
-        if muted { if !quiet { pet.say("(a voice message arrived, but I'm muted)", for: 5) }; return }
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
-        p.arguments = [path]
-        p.terminationHandler = { [weak self] proc in
-            DispatchQueue.main.async {
-                self?.player = nil
-                if self?.quietPlay == false { self?.pet.bubbleText = nil; if self?.awaitingCheck == false { self?.offerReply("\u{266A} Your turn.") } }
-                if self?.pet.actUntil != nil { self?.pet.goIdle() }
-                if proc.terminationStatus != 0 { self?.pet.say("I couldn't play that voice message.", for: 6); self?.log("playback failed (exit \(proc.terminationStatus)) for ." + (path as NSString).pathExtension + " file") }
-            }
-        }
-        do { try p.run() } catch { pet.say("I lost my voice for a second."); return }
-        player = p
-        self.quietPlay = quiet
-        if !quiet { pet.wear(.jacket); pet.say("\u{266A} \u{266B}", for: 600) }
-        pet.act(A.talk, for: 600)
-        speakingUntil = Date().addingTimeInterval(1)
     }
 
     func send(_ text: String) {
@@ -2799,16 +2864,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.addItem(.separator())
         add("Meet someone  (Option+L)", #selector(meet))
         add("Message Claude  (Option+W on him)", #selector(messageClaude))
-        add("Ask him  (Option+I on him)", #selector(messageInstinct))
-        add(recorder.running ? "Done talking  (Option+H)" : "Talk to him  (Option+H anywhere)", #selector(talkToInstinct))
+        add("Ask him  (Option+I on him)", #selector(askHim))
+        add(recorder.running ? "Done talking  (Option+H)" : "Talk to him  (Option+H anywhere)", #selector(listen))
         m.addItem(.separator())
         m.addItem(.separator())
         add(focusEnd == nil ? "New focus session...  (Option+F on him)" : "STOP FOCUS  (Option+F, or click the timer)", #selector(toggleFocus))
         add(muted ? "Voice: OFF (text only)" : "Voice: on", #selector(toggleMute))
-        add(checkIns ? "Check on me: on" : "Check on me: off", #selector(toggleCheckIns))
+        add(checkIns ? "Check on me and act up: on" : "Check on me and act up: off", #selector(toggleCheckIns))
         add("Check on me now", #selector(checkIn))
-        add("Learn my voice lines", #selector(learnVoices))
-        add("Explain the setup to his brain again", #selector(brief))
+        m.addItem(NSMenuItem(title: "His mood: " + mood.rawValue, action: nil, keyEquivalent: ""))
+        add("Forget what he knows about me", #selector(forget))
         m.addItem(.separator())
         add(planGiven ? "Change today's plan" : "Tell him today's plan", #selector(askPlan))
         add("What should I be doing now?", #selector(scheduleCheck))
