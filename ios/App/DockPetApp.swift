@@ -1,6 +1,7 @@
 import SwiftUI
 import Network
 import UserNotifications
+import CryptoKit
 
 @main
 struct DockPetApp: App {
@@ -76,7 +77,7 @@ final class Model: ObservableObject {
     // MARK: the pet on the Mac
 
     private func browse() {
-        let b = NWBrowser(for: .bonjour(type: "_dockpet._tcp", domain: nil), using: .tcp)
+        let b = NWBrowser(for: .bonjour(type: "_dockpet._tcp", domain: nil), using: Model.pairedLink())
         b.browseResultsChangedHandler = { [weak self] results, _ in
             Task { @MainActor in
                 self?.endpoint = results.first?.endpoint
@@ -86,9 +87,20 @@ final class Model: ObservableObject {
         b.start(queue: .main); browser = b
     }
 
+    /// An encrypted link that only opens for the other side holding the same pair key (never committed).
+    static func pairedLink() -> NWParameters {
+        let tls = NWProtocolTLS.Options()
+        let key = SymmetricKey(data: Data(pairKey.utf8))
+        let code = Data(HMAC<SHA256>.authenticationCode(for: Data("dockpet-link".utf8), using: key))
+        let k = code.withUnsafeBytes { DispatchData(bytes: $0) }, id = Data("dockpet".utf8).withUnsafeBytes { DispatchData(bytes: $0) }
+        sec_protocol_options_add_pre_shared_key(tls.securityProtocolOptions, k as __DispatchData, id as __DispatchData)
+        sec_protocol_options_append_tls_ciphersuite(tls.securityProtocolOptions, tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!)
+        return NWParameters(tls: tls)
+    }
+
     private func askMac() {
         guard let endpoint, !busy else { return }
-        let c = NWConnection(to: endpoint, using: .tcp)
+        let c = NWConnection(to: endpoint, using: Model.pairedLink())
         c.stateUpdateHandler = { s in if case .failed = s { c.cancel() } }
         c.start(queue: .main)
         c.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
@@ -102,10 +114,10 @@ final class Model: ObservableObject {
     private func follow(_ r: [String: Any]) async {
         guard !busy else { return }
         busy = true; defer { busy = false }
-        if let n = r["name"] as? String, !n.isEmpty { PetStore.name = n }
+        if let n = r["name"] as? String, !n.isEmpty { PetStore.name = String(n.prefix(24)) }
         let on = r["focusing"] as? Bool ?? false
         mac = on ? "Following the focus session on your Mac." : "Linked to the pet on your Mac."
-        if on, let e = r["end"] as? Double, e > Date().timeIntervalSince1970 + 2 {
+        if on, let e = r["end"] as? Double, e > Date().timeIntervalSince1970 + 2, e < Date().timeIntervalSince1970 + 4 * 3600 {
             let macEnd = Date(timeIntervalSince1970: e)
             if PetStore.end == nil || !PetStore.active || abs(PetStore.end!.timeIntervalSince(macEnd)) > 3 {
                 justDone = false

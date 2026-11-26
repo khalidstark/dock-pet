@@ -4,7 +4,10 @@ set -e
 cd "$(dirname "$0")"
 APP=DockPet.app
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-swiftc -O -swift-version 5 app/main.swift -o "$APP/Contents/MacOS/DockPet"
+# The Mac pet and the phone app share one random key, so nothing else on the Wi-Fi can read or fake the focus link.
+KEY=ios/Shared/PairKey.swift
+[ -f "$KEY" ] || echo "let pairKey = \"$(openssl rand -hex 32)\"" > "$KEY"
+swiftc -O -swift-version 5 app/main.swift "$KEY" -o "$APP/Contents/MacOS/DockPet"
 cp app/Resources/* "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>

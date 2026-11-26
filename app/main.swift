@@ -1688,9 +1688,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     var phoneLink: NWListener?
 
+    /// An encrypted link that only opens for the other side holding the same pair key (made by build.sh, never committed).
+    func pairedLink() -> NWParameters {
+        let tls = NWProtocolTLS.Options()
+        let key = SymmetricKey(data: Data(pairKey.utf8))
+        let code = Data(HMAC<SHA256>.authenticationCode(for: Data("dockpet-link".utf8), using: key))
+        let k = code.withUnsafeBytes { DispatchData(bytes: $0) }, id = Data("dockpet".utf8).withUnsafeBytes { DispatchData(bytes: $0) }
+        sec_protocol_options_add_pre_shared_key(tls.securityProtocolOptions, k as __DispatchData, id as __DispatchData)
+        sec_protocol_options_append_tls_ciphersuite(tls.securityProtocolOptions, tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!)
+        return NWParameters(tls: tls)
+    }
+
+
     /// Tells the DockPet app on the phone whether a focus session is running, so its Lock Screen timer can follow.
     func startPhoneLink() {
-        guard let l = try? NWListener(using: .tcp) else { return }
+        guard let l = try? NWListener(using: pairedLink()) else { return }      // only a phone built with the same pair key can connect
         l.service = NWListener.Service(name: "DockPet", type: "_dockpet._tcp")
         l.newConnectionHandler = { [weak self] c in
             c.start(queue: .main)

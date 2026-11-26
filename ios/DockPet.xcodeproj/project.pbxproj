@@ -8,12 +8,14 @@
 
 /* Begin PBXBuildFile section */
 		0C452D344CAEC692277BE714 /* PetWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36C097960ABCA06946DD89BB /* PetWidgets.swift */; };
+		1D654DCFE06A4A7958EE0D8D /* PairKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EAAD76880B9F2BBEA9D526D /* PairKey.swift */; };
 		28AAB7AD8293F5DBAD50DFC6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 82BD8810900CE8B8ACE7B02D /* Assets.xcassets */; };
 		BCE33046A7D44BE50B72A148 /* DockPetApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04CAF7B3E8740B8733CB8BD /* DockPetApp.swift */; };
 		CC4656AE501BB164C72A2D5E /* PetShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4BD59D5E3904F8CE8A855F2 /* PetShared.swift */; };
 		D9CE26C5CE16FA0C68D4CE8F /* PetShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4BD59D5E3904F8CE8A855F2 /* PetShared.swift */; };
 		DD93253A4F36E9B968CF8E2C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 82BD8810900CE8B8ACE7B02D /* Assets.xcassets */; };
 		F1632FCAB718EB72795F18EE /* PetWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 26B5EBD5D6F327058FB02BEC /* PetWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		FCF83E75C85CF4F5ADDABDA7 /* PairKey.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EAAD76880B9F2BBEA9D526D /* PairKey.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -45,6 +47,7 @@
 		36C097960ABCA06946DD89BB /* PetWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PetWidgets.swift; sourceTree = "<group>"; };
 		3F473C13D015660277E5AF37 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		589E021DF9E25EEA453C9B43 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		7EAAD76880B9F2BBEA9D526D /* PairKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PairKey.swift; sourceTree = "<group>"; };
 		82BD8810900CE8B8ACE7B02D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		84931C63869ADEC7D347B408 /* DockPet.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DockPet.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		97A9E781D3614CA3A341E008 /* PetWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PetWidgets.entitlements; sourceTree = "<group>"; };
@@ -97,6 +100,7 @@
 			isa = PBXGroup;
 			children = (
 				82BD8810900CE8B8ACE7B02D /* Assets.xcassets */,
+				7EAAD76880B9F2BBEA9D526D /* PairKey.swift */,
 				E4BD59D5E3904F8CE8A855F2 /* PetShared.swift */,
 			);
 			path = Shared;
@@ -206,6 +210,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				1D654DCFE06A4A7958EE0D8D /* PairKey.swift in Sources */,
 				D9CE26C5CE16FA0C68D4CE8F /* PetShared.swift in Sources */,
 				0C452D344CAEC692277BE714 /* PetWidgets.swift in Sources */,
 			);
@@ -216,6 +221,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				BCE33046A7D44BE50B72A148 /* DockPetApp.swift in Sources */,
+				FCF83E75C85CF4F5ADDABDA7 /* PairKey.swift in Sources */,
 				CC4656AE501BB164C72A2D5E /* PetShared.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

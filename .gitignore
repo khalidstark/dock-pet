@@ -3,3 +3,4 @@ ios/build/
 ios/DockPet.xcodeproj/xcuserdata/
 .DS_Store
 *.xcuserstate
+ios/Shared/PairKey.swift
