@@ -1,0 +1,41 @@
+{
+ "total": 1.08,
+ "items": [
+  {
+   "id": "pet_idle",
+   "model": "kling-video/v2.5-turbo/pro/image-to-video",
+   "usd": 0.18,
+   "t": "09:07:00"
+  },
+  {
+   "id": "pet_sleep",
+   "model": "kling-video/v2.5-turbo/pro/image-to-video",
+   "usd": 0.18,
+   "t": "09:07:00"
+  },
+  {
+   "id": "pet_phone",
+   "model": "kling-video/v2.5-turbo/pro/image-to-video",
+   "usd": 0.18,
+   "t": "09:07:00"
+  },
+  {
+   "id": "pet_laptop",
+   "model": "kling-video/v2.5-turbo/pro/image-to-video",
+   "usd": 0.18,
+   "t": "09:07:11"
+  },
+  {
+   "id": "pet_change",
+   "model": "kling-video/v2.5-turbo/pro/image-to-video",
+   "usd": 0.18,
+   "t": "09:11:18"
+  },
+  {
+   "id": "pet_jersey_idle",
+   "model": "kling-video/v2.5-turbo/pro/image-to-video",
+   "usd": 0.18,
+   "t": "09:14:58"
+  }
+ ]
+}

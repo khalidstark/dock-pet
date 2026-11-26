@@ -1,0 +1,5 @@
+DockPet.app/
+ios/build/
+ios/DockPet.xcodeproj/xcuserdata/
+.DS_Store
+*.xcuserstate

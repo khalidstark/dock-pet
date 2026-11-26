@@ -1,0 +1,134 @@
+[
+ {
+  "id": "pet_idle",
+  "model": "kling-video/v2.5-turbo/pro/image-to-video",
+  "usd": 0.18,
+  "from": "khalid_front",
+  "args": {
+   "duration": 5,
+   "cfg_scale": 0.5,
+   "negative_prompt": "3d, realistic, photo, camera movement, zoom, text, watermark, extra characters, scenery, background details, motion blur, morphing, style change, different outfit",
+   "prompt": "2D pixel-art video game character sprite animation on a flat solid pure green background. The man faces the camera and stands relaxed in place: he breathes gently, blinks, shifts his weight slightly from one foot to the other and glances left and right, in a calm smooth loop. His feet never leave the ground. The character stays in the centre of the frame at exactly the same size, feet on the same invisible ground line. Locked camera, no zoom, no camera movement, no shadow, the background stays flat solid green. Keep the exact same pixel-art style, colours, outfit, face and proportions for the whole clip."
+  }
+ },
+ {
+  "id": "pet_sleep",
+  "model": "kling-video/v2.5-turbo/pro/image-to-video",
+  "usd": 0.18,
+  "from": "khalid_front",
+  "args": {
+   "duration": 5,
+   "cfg_scale": 0.5,
+   "negative_prompt": "3d, realistic, photo, camera movement, zoom, text, watermark, extra characters, scenery, background details, motion blur, morphing, style change, different outfit",
+   "prompt": "2D pixel-art video game character sprite animation on a flat solid pure green background. The man faces the camera, yawns with a big stretch of both arms, then slowly sits down cross-legged on the ground exactly where he stood, closes his eyes, his head nods forward and he falls asleep sitting, breathing slowly with his eyes closed until the end. The character stays in the centre of the frame at exactly the same size, feet on the same invisible ground line. Locked camera, no zoom, no camera movement, no shadow, the background stays flat solid green. Keep the exact same pixel-art style, colours, outfit, face and proportions for the whole clip."
+  }
+ },
+ {
+  "id": "pet_phone",
+  "model": "kling-video/v2.5-turbo/pro/image-to-video",
+  "usd": 0.18,
+  "from": "khalid_front",
+  "args": {
+   "duration": 5,
+   "cfg_scale": 0.5,
+   "negative_prompt": "3d, realistic, photo, camera movement, zoom, text, watermark, extra characters, scenery, background details, motion blur, morphing, style change, different outfit",
+   "prompt": "2D pixel-art video game character sprite animation on a flat solid pure green background. The man faces the camera, takes a small black smartphone out of his jacket pocket, holds it in front of his chest with one hand, looks down at it and scrolls with his thumb again and again, smiling a little. He keeps standing in the same spot. The character stays in the centre of the frame at exactly the same size, feet on the same invisible ground line. Locked camera, no zoom, no camera movement, no shadow, the background stays flat solid green. Keep the exact same pixel-art style, colours, outfit, face and proportions for the whole clip."
+  }
+ },
+ {
+  "id": "pet_laptop",
+  "model": "kling-video/v2.5-turbo/pro/image-to-video",
+  "usd": 0.18,
+  "from": "khalid_front",
+  "args": {
+   "duration": 5,
+   "cfg_scale": 0.5,
+   "negative_prompt": "3d, realistic, photo, camera movement, zoom, text, watermark, extra characters, scenery, background details, motion blur, morphing, style change, different outfit",
+   "prompt": "2D pixel-art video game character sprite animation on a flat solid pure green background. The man faces the camera, sits down cross-legged on the ground exactly where he stood, opens a small grey laptop on his lap and types on it quickly with both hands, looking down at the screen, until the end. The character stays in the centre of the frame at exactly the same size, feet on the same invisible ground line. Locked camera, no zoom, no camera movement, no shadow, the background stays flat solid green. Keep the exact same pixel-art style, colours, outfit, face and proportions for the whole clip."
+  }
+ },
+ {
+  "id": "pet_change",
+  "model": "kling-video/v2.5-turbo/pro/image-to-video",
+  "usd": 0.18,
+  "from": "khalid_front",
+  "args": {
+   "duration": 5,
+   "cfg_scale": 0.5,
+   "negative_prompt": "3d, realistic, photo, camera movement, zoom, watermark, logo, brand, extra characters, scenery, background details, motion blur, style change",
+   "prompt": "2D pixel-art video game character sprite animation on a flat solid pure green background. The man faces the camera, spins around once quickly on the spot in a small puff of white pixel smoke, and when he faces the camera again he is wearing a plain bright red short-sleeved football jersey with a big white number 10 on the chest, white football shorts, red socks and white football boots instead of his jacket and jeans. He then stands still facing the camera with his arms at his sides until the end. The character stays in the centre of the frame at exactly the same size, feet on the same invisible ground line. Locked camera, no zoom, no camera movement, no shadow, the background stays flat solid green. Keep the exact same pixel-art style, colours, face, hair, beard and proportions for the whole clip."
+  }
+ },
+ {
+  "id": "pet_jersey_idle",
+  "model": "kling-video/v2.5-turbo/pro/image-to-video",
+  "usd": 0.18,
+  "from": "jersey_front",
+  "args": {
+   "duration": 5,
+   "cfg_scale": 0.5,
+   "negative_prompt": "3d, realistic, photo, camera movement, zoom, text, watermark, extra characters, scenery, background details, motion blur, morphing, style change, different outfit",
+   "prompt": "2D pixel-art video game character sprite animation on a flat solid pure green background. The man in the red football jersey faces the camera and stands relaxed in place: he breathes gently, blinks, shifts his weight slightly from one foot to the other and glances left and right, in a calm smooth loop. His feet never leave the ground. The character stays in the centre of the frame at exactly the same size, feet on the same invisible ground line. Locked camera, no zoom, no camera movement, no shadow, the background stays flat solid green. Keep the exact same pixel-art style, colours, face, hair, beard and proportions for the whole clip."
+  }
+ },
+ {
+  "id": "pet_jersey_cheer",
+  "model": "kling-video/v2.5-turbo/pro/image-to-video",
+  "usd": 0.18,
+  "from": "jersey_front",
+  "args": {
+   "duration": 5,
+   "cfg_scale": 0.5,
+   "negative_prompt": "3d, realistic, photo, camera movement, zoom, text, watermark, extra characters, scenery, background details, motion blur, morphing, style change, different outfit",
+   "prompt": "2D pixel-art video game character sprite animation on a flat solid pure green background. The man in the red football jersey faces the camera, jumps up and throws both fists in the air celebrating a goal, shouts happily, lands, pumps his fist once more, then relaxes back to standing with his arms at his sides. The character stays in the centre of the frame at exactly the same size, feet on the same invisible ground line. Locked camera, no zoom, no camera movement, no shadow, the background stays flat solid green. Keep the exact same pixel-art style, colours, face, hair, beard and proportions for the whole clip."
+  }
+ },
+ {
+  "id": "pet_angry",
+  "model": "kling-video/v2.5-turbo/pro/image-to-video",
+  "usd": 0.18,
+  "from": "khalid_front",
+  "args": {
+   "duration": 5,
+   "cfg_scale": 0.5,
+   "negative_prompt": "3d, realistic, photo, camera movement, zoom, text, watermark, extra characters, scenery, background details, motion blur, morphing, style change, different outfit",
+   "prompt": "2D pixel-art video game character sprite animation on a flat solid pure green background. The man faces the camera and gets angry: he frowns hard with angry eyebrows, clenches both fists, stomps his right foot on the ground several times and shakes his fists, face turning a little red, then crosses his arms and keeps frowning until the end. The character stays in the centre of the frame at exactly the same size, feet on the same invisible ground line. Locked camera, no zoom, no camera movement, no shadow, the background stays flat solid green. Keep the exact same pixel-art style, colours, face, hair, beard and proportions for the whole clip."
+  }
+ },
+ {
+  "id": "pet_think",
+  "model": "kling-video/v2.5-turbo/pro/image-to-video",
+  "usd": 0.18,
+  "from": "khalid_front",
+  "args": {
+   "duration": 5,
+   "cfg_scale": 0.5,
+   "negative_prompt": "3d, realistic, photo, camera movement, zoom, text, watermark, extra characters, scenery, background details, motion blur, morphing, style change, different outfit",
+   "prompt": "2D pixel-art video game character sprite animation on a flat solid pure green background. The man faces the camera and thinks: he puts one hand on his chin, tilts his head, looks up to the side with a curious face, taps his chin with a finger, then nods slowly as if he has an idea, keeping the hand on his chin until the end. The character stays in the centre of the frame at exactly the same size, feet on the same invisible ground line. Locked camera, no zoom, no camera movement, no shadow, the background stays flat solid green. Keep the exact same pixel-art style, colours, face, hair, beard and proportions for the whole clip."
+  }
+ },
+ {
+  "id": "pet_hoodie",
+  "model": "kling-video/v2.5-turbo/pro/image-to-video",
+  "usd": 0.18,
+  "from": "khalid_front",
+  "args": {
+   "duration": 5,
+   "cfg_scale": 0.5,
+   "negative_prompt": "3d, realistic, photo, camera movement, zoom, watermark, logo, text, extra characters, scenery, background details, motion blur, style change",
+   "prompt": "2D pixel-art video game character sprite animation on a flat solid pure green background. The man faces the camera, spins around once quickly on the spot in a small puff of white pixel smoke, and when he faces the camera again he is wearing a plain black hoodie with the hood up over his hair and black sweatpants instead of his jacket and jeans, and he looks sad: head lowered, shoulders slumped, hands in the hoodie pocket. He then stands still facing the camera, sad, until the end. The character stays in the centre of the frame at exactly the same size, feet on the same invisible ground line. Locked camera, no zoom, no camera movement, no shadow, the background stays flat solid green. Keep the exact same pixel-art style, colours, face, hair, beard and proportions for the whole clip."
+  }
+ },
+ {
+  "id": "pet_hoodie_sad",
+  "model": "kling-video/v2.5-turbo/pro/image-to-video",
+  "usd": 0.18,
+  "from": "hoodie_front",
+  "args": {
+   "duration": 5,
+   "cfg_scale": 0.5,
+   "negative_prompt": "3d, realistic, photo, camera movement, zoom, text, watermark, extra characters, scenery, background details, motion blur, morphing, style change, different outfit",
+   "prompt": "2D pixel-art video game character sprite animation on a flat solid pure green background. The sad man in the black hoodie with the hood up faces the camera with his hands in the hoodie pocket: he sighs deeply, his shoulders rise and drop, he looks down at the ground, kicks the ground lightly with one foot, shakes his head slowly and sighs again, in a slow calm loop. The character stays in the centre of the frame at exactly the same size, feet on the same invisible ground line. Locked camera, no zoom, no camera movement, no shadow, the background stays flat solid green. Keep the exact same pixel-art style, colours, face, hair, beard and proportions for the whole clip."
+  }
+ }
+]

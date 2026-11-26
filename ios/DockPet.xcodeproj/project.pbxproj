@@ -1,0 +1,462 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0C452D344CAEC692277BE714 /* PetWidgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36C097960ABCA06946DD89BB /* PetWidgets.swift */; };
+		28AAB7AD8293F5DBAD50DFC6 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 82BD8810900CE8B8ACE7B02D /* Assets.xcassets */; };
+		BCE33046A7D44BE50B72A148 /* DockPetApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D04CAF7B3E8740B8733CB8BD /* DockPetApp.swift */; };
+		CC4656AE501BB164C72A2D5E /* PetShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4BD59D5E3904F8CE8A855F2 /* PetShared.swift */; };
+		D9CE26C5CE16FA0C68D4CE8F /* PetShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4BD59D5E3904F8CE8A855F2 /* PetShared.swift */; };
+		DD93253A4F36E9B968CF8E2C /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 82BD8810900CE8B8ACE7B02D /* Assets.xcassets */; };
+		F1632FCAB718EB72795F18EE /* PetWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 26B5EBD5D6F327058FB02BEC /* PetWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		4C1AA4FD33A6313CB347903B /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = EA60AD8168DBEFB2B0E607C0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B90285FE9166A939A85F53BF;
+			remoteInfo = PetWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		C0904190648CE5B0C71944E9 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				F1632FCAB718EB72795F18EE /* PetWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		26B5EBD5D6F327058FB02BEC /* PetWidgets.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = PetWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		36C097960ABCA06946DD89BB /* PetWidgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PetWidgets.swift; sourceTree = "<group>"; };
+		3F473C13D015660277E5AF37 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		589E021DF9E25EEA453C9B43 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		82BD8810900CE8B8ACE7B02D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		84931C63869ADEC7D347B408 /* DockPet.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = DockPet.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		97A9E781D3614CA3A341E008 /* PetWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = PetWidgets.entitlements; sourceTree = "<group>"; };
+		D04CAF7B3E8740B8733CB8BD /* DockPetApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockPetApp.swift; sourceTree = "<group>"; };
+		E4BD59D5E3904F8CE8A855F2 /* PetShared.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PetShared.swift; sourceTree = "<group>"; };
+		F89BC12121D7477FAC5004BF /* DockPet.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = DockPet.entitlements; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		37C8B9179D6941CC5372DBEA /* App */ = {
+			isa = PBXGroup;
+			children = (
+				F89BC12121D7477FAC5004BF /* DockPet.entitlements */,
+				D04CAF7B3E8740B8733CB8BD /* DockPetApp.swift */,
+				3F473C13D015660277E5AF37 /* Info.plist */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		8388132504EE841177DB53A1 = {
+			isa = PBXGroup;
+			children = (
+				37C8B9179D6941CC5372DBEA /* App */,
+				FCF10E98722BAF255F86DA21 /* Shared */,
+				F6A5D180E8CE68F601555FC0 /* Widget */,
+				D8C15BF13FBD928B6E2779EA /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		D8C15BF13FBD928B6E2779EA /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				84931C63869ADEC7D347B408 /* DockPet.app */,
+				26B5EBD5D6F327058FB02BEC /* PetWidgets.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		F6A5D180E8CE68F601555FC0 /* Widget */ = {
+			isa = PBXGroup;
+			children = (
+				589E021DF9E25EEA453C9B43 /* Info.plist */,
+				97A9E781D3614CA3A341E008 /* PetWidgets.entitlements */,
+				36C097960ABCA06946DD89BB /* PetWidgets.swift */,
+			);
+			path = Widget;
+			sourceTree = "<group>";
+		};
+		FCF10E98722BAF255F86DA21 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				82BD8810900CE8B8ACE7B02D /* Assets.xcassets */,
+				E4BD59D5E3904F8CE8A855F2 /* PetShared.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		40A5DEB15FECD498488D2D8E /* DockPet */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 70B9C96B8C31880170D891B2 /* Build configuration list for PBXNativeTarget "DockPet" */;
+			buildPhases = (
+				BD6414483F67145EC759E9B5 /* Sources */,
+				303EDD65E5C0E44FD1B971A4 /* Resources */,
+				C0904190648CE5B0C71944E9 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B62F4783CA57D0F524635364 /* PBXTargetDependency */,
+			);
+			name = DockPet;
+			packageProductDependencies = (
+			);
+			productName = DockPet;
+			productReference = 84931C63869ADEC7D347B408 /* DockPet.app */;
+			productType = "com.apple.product-type.application";
+		};
+		B90285FE9166A939A85F53BF /* PetWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A101F5A30C53E58901BD4B44 /* Build configuration list for PBXNativeTarget "PetWidgets" */;
+			buildPhases = (
+				9EADD54F05C5275208E3F2F6 /* Sources */,
+				2577EE5C2DD8376D28F2DADB /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = PetWidgets;
+			packageProductDependencies = (
+			);
+			productName = PetWidgets;
+			productReference = 26B5EBD5D6F327058FB02BEC /* PetWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		EA60AD8168DBEFB2B0E607C0 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					40A5DEB15FECD498488D2D8E = {
+						DevelopmentTeam = VU4W4WCM97;
+						ProvisioningStyle = Automatic;
+					};
+					B90285FE9166A939A85F53BF = {
+						DevelopmentTeam = VU4W4WCM97;
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = C8A8CC0D7D894BD0A9256649 /* Build configuration list for PBXProject "DockPet" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 8388132504EE841177DB53A1;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = D8C15BF13FBD928B6E2779EA /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				40A5DEB15FECD498488D2D8E /* DockPet */,
+				B90285FE9166A939A85F53BF /* PetWidgets */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		2577EE5C2DD8376D28F2DADB /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				28AAB7AD8293F5DBAD50DFC6 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		303EDD65E5C0E44FD1B971A4 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				DD93253A4F36E9B968CF8E2C /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		9EADD54F05C5275208E3F2F6 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D9CE26C5CE16FA0C68D4CE8F /* PetShared.swift in Sources */,
+				0C452D344CAEC692277BE714 /* PetWidgets.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BD6414483F67145EC759E9B5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BCE33046A7D44BE50B72A148 /* DockPetApp.swift in Sources */,
+				CC4656AE501BB164C72A2D5E /* PetShared.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		B62F4783CA57D0F524635364 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B90285FE9166A939A85F53BF /* PetWidgets */;
+			targetProxy = 4C1AA4FD33A6313CB347903B /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		1FEEC0D1B4097E309F9526EF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/DockPet.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.vu4w4wcm97.dockpet;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		36CB54D8C2C4AE85EBCDAB23 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = App/DockPet.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.vu4w4wcm97.dockpet;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		637E19124DAB41C09DDB07BF /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Widget/PetWidgets.entitlements;
+				INFOPLIST_FILE = Widget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.vu4w4wcm97.dockpet.widgets;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		8A0A51ED6F7731BA246C1EAB /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = VU4W4WCM97;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		B4BAF9E803F02DB9B527ED7D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = VU4W4WCM97;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 1.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		CDC353FE55D06F8BC0E7DA93 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Widget/PetWidgets.entitlements;
+				INFOPLIST_FILE = Widget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.vu4w4wcm97.dockpet.widgets;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		70B9C96B8C31880170D891B2 /* Build configuration list for PBXNativeTarget "DockPet" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1FEEC0D1B4097E309F9526EF /* Debug */,
+				36CB54D8C2C4AE85EBCDAB23 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		A101F5A30C53E58901BD4B44 /* Build configuration list for PBXNativeTarget "PetWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CDC353FE55D06F8BC0E7DA93 /* Debug */,
+				637E19124DAB41C09DDB07BF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		C8A8CC0D7D894BD0A9256649 /* Build configuration list for PBXProject "DockPet" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8A0A51ED6F7731BA246C1EAB /* Debug */,
+				B4BAF9E803F02DB9B527ED7D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = EA60AD8168DBEFB2B0E607C0 /* Project object */;
+}

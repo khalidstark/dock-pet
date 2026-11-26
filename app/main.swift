@@ -1,0 +1,2967 @@
+// Dock pet: a pixel character who wanders the screen.
+// Click, double-click or drag him; right-click for a menu.
+// Type stop / continue / disappear / comeback anywhere. Option+L: introduce a friend. Option+W over him: message Claude.
+import AppKit
+import Carbon.HIToolbox
+import AVFoundation
+import Speech
+import SQLite3
+import ServiceManagement
+import CryptoKit
+import Network
+
+// MARK: sprites
+
+struct Sheet {
+    let image: CGImage
+    let frameW: Int, frameH: Int, frames: Int, cols: Int
+    let baseline: CGFloat, bodyH: CGFloat
+
+    func frame(_ i: Int) -> CGImage? {
+        let n = max(0, min(frames - 1, i))
+        return image.cropping(to: CGRect(x: (n % cols) * frameW, y: (n / cols) * frameH, width: frameW, height: frameH))
+    }
+}
+
+func loadSheets() -> [String: Sheet] {
+    let res = Bundle.main.resourceURL!
+    guard let data = try? Data(contentsOf: res.appendingPathComponent("sprites.json")),
+          let meta = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else { return [:] }
+    var out: [String: Sheet] = [:]
+    for (name, m) in meta {
+        guard let file = m["file"] as? String,
+              let img = NSImage(contentsOf: res.appendingPathComponent(file)),
+              let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
+        func n(_ k: String) -> Int { (m[k] as? NSNumber)?.intValue ?? 0 }
+        out[name] = Sheet(image: cg, frameW: n("frameW"), frameH: n("frameH"), frames: n("frames"), cols: max(1, n("cols")),
+                          baseline: CGFloat(n("baseline")), bodyH: CGFloat(n("bodyH")))
+    }
+    return out
+}
+
+enum PlayMode { case loop, pingpong, once }
+
+struct Anim {
+    let sheet: String
+    let from: Int, to: Int          // `from` > `to` plays backwards
+    let mode: PlayMode
+    let fps: Double
+}
+
+enum A {
+    static let idle = Anim(sheet: "idle", from: 0, to: 60, mode: .pingpong, fps: 12)
+    static let jerseyIdle = Anim(sheet: "jersey_idle", from: 0, to: 60, mode: .pingpong, fps: 12)
+    static let hoodieIdle = Anim(sheet: "hoodie_idle", from: 0, to: 6, mode: .pingpong, fps: 3)
+    static let walk = Anim(sheet: "walk", from: 0, to: 6, mode: .loop, fps: 9)
+    static let hoodieWalk = Anim(sheet: "hoodie_walk", from: 0, to: 6, mode: .loop, fps: 5)
+    static let wave = Anim(sheet: "wave", from: 0, to: 6, mode: .pingpong, fps: 9)
+    static let talk = Anim(sheet: "talk", from: 0, to: 6, mode: .loop, fps: 7)
+    static let angry = Anim(sheet: "angry", from: 1, to: 5, mode: .pingpong, fps: 7)
+    static let thinking = Anim(sheet: "think", from: 0, to: 4, mode: .once, fps: 4)
+    static let idea = Anim(sheet: "think", from: 7, to: 7, mode: .once, fps: 1)
+    static let celebrate = Anim(sheet: "celebrate", from: 0, to: 6, mode: .once, fps: 9)
+    static let run = Anim(sheet: "run", from: 0, to: 7, mode: .loop, fps: 14)
+    static let hoodieRun = Anim(sheet: "hoodie_run", from: 0, to: 7, mode: .loop, fps: 7)
+    static let fallAsleep = Anim(sheet: "sleep", from: 0, to: 4, mode: .once, fps: 4)
+    static let asleep = Anim(sheet: "sleep", from: 4, to: 6, mode: .pingpong, fps: 1.6)
+    static let wake = Anim(sheet: "wake", from: 0, to: 6, mode: .once, fps: 6)
+    static let phoneOut = Anim(sheet: "phone", from: 0, to: 16, mode: .once, fps: 12)
+    static let phone = Anim(sheet: "phone", from: 16, to: 60, mode: .pingpong, fps: 12)
+    static let phoneAway = Anim(sheet: "phone", from: 16, to: 0, mode: .once, fps: 16)
+    static let laptopOpen = Anim(sheet: "laptop", from: 0, to: 20, mode: .once, fps: 12)
+    static let laptop = Anim(sheet: "laptop", from: 20, to: 60, mode: .pingpong, fps: 12)
+    static let laptopClose = Anim(sheet: "laptop", from: 20, to: 0, mode: .once, fps: 18)
+}
+
+// MARK: words
+
+func pick(_ lines: [String]) -> String { lines.randomElement()! }
+
+enum Lines {
+    static var name: String { NSFullUserName().split(separator: " ").first.map(String.init) ?? "boss" }
+    static func greeting() -> String {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 5..<12: return pick(["Morning, \(name).", "Sabah el kheir, \(name)."])
+        case 12..<17: return pick(["Afternoon, \(name).", "Still here, \(name)?"])
+        case 17..<23: return pick(["Evening, \(name).", "Long day, \(name)?"])
+        default: return pick(["It's late, \(name).", "You should sleep too, \(name)."])
+        }
+    }
+    static let woken = ["I'm up! I'm up!", "Huh?! I wasn't sleeping.", "Five more minutes...", "What year is it?"]
+    static let poked = ["You rang?", "Hey, that tickles.", "I'm on it. Whatever it is.", "Yes, chef?", "Need something?",
+                        "I saw that tab. No judgement."]
+    static let selfTalk = ["Where did I put my keys...", "La la la...", "Nice screen. Roomy.", "I should drink water.",
+                           "Was it left or right?", "Okay. Focus. Focus.", "Who keeps moving these windows?",
+                           "One day I'll have a second outfit. Oh wait.", "Hmm hm hmm...", "Is it lunch yet?",
+                           "Don't mind me. Just passing."]
+    static let thoughts = ["What if the Dock is the floor?", "Do pixels dream?", "Tabs. So many tabs.",
+                           "Maybe I should learn Swift.", "Is the cursor following me?", "Koshary or shawarma...",
+                           "What was that deadline again?", "If I stand still, am I a wallpaper?"]
+    static let angry = ["Who closed my tab?!", "I said NO more meetings!", "This bug again?!", "Ugh. Merge conflicts.",
+                        "Why is the Wi-Fi like this?!", "Stop poking me!"]
+    static let sad = ["Nobody clicks me anymore...", "Sigh.", "It's raining. On me. Only me.", "I miss the sun.",
+                      "Leave me. I'm being dramatic.", "Monday again, isn't it."]
+    static let sadOver = ["Okay. I'm fine now.", "Cloud's gone. Back to it."]
+    static let cheered = ["Thanks. I needed that.", "...okay, a little better."]
+    static let phone = ["One more reel. Then work. Promise.", "Just checking one thing.", "This will take a second."]
+    static let phoneCaught = ["Okay okay, phone away.", "It was research!", "You saw nothing."]
+    static let laptop = ["Deep work mode.", "Shipping it today.", "Let me fix this one bug."]
+    static let laptopPoked = ["Not now, I'm in the zone.", "Almost done. Probably.", "Compiling..."]
+    static let dropped = ["Oof.", "Back on the Dock.", "Do that again."]
+    static let held = ["Whoa!", "Put me down!", "I can see my house from here."]
+    static let jacketOn = ["Back to the jacket.", "Classic look."]
+    static let goal = ["GOOOAL!", "Yalla yalla yalla!", "Did you see that?!"]
+    static let sleepy = ["Wake me if anything happens.", "Just resting my eyes.", "Yawn..."]
+    static let back = ["Oh, you're back, \(name).", "Missed you. A little."]
+    static let stopped = ["Okay. Not moving.", "Statue mode.", "Frozen. Like my code."]
+    static let freed = ["Free again!", "Finally. My legs.", "And we're off."]
+    static let returned = ["Miss me?", "I'm back!", "Did anything happen?"]
+}
+
+struct Question {
+    let text: String
+    var yesLabel = "YES", noLabel = "NO"
+    let yes: (PetView) -> Void
+    let no: (PetView) -> Void
+}
+
+// MARK: the pet
+
+enum State { case idle, walking, asleep, phone, laptop, busy, held }
+enum Outfit { case jacket, jersey, hoodie }
+enum BubbleStyle { case speech, thought }
+
+final class PetView: NSView {
+    let sheets = loadSheets()
+    let bodyPt: CGFloat = 82                  // standing height on screen
+    let groundY: CGFloat = 6                  // feet, from the window's bottom
+
+    var state: State = .idle
+    var outfit: Outfit = .jacket
+    var anim = A.idle
+    var frameF: Double = 0
+    var dir = 1
+    var onDone: (() -> Void)?
+    var facingLeft = false
+
+    var petX: CGFloat = 400, petY: CGFloat = 0     // feet, in screen points (y from the top of the Dock)
+    var target = CGPoint.zero
+    var hopY: CGFloat = 0
+    var hopUntil = Date.distantPast
+    var nextThink = Date().addingTimeInterval(3)
+    var sleptFromIdle = false
+
+    var frozen = false                        // "stop": stays where he is
+    var waiting = false                       // an input panel is open
+    var angryUntil = Date.distantPast
+    var sadUntil = Date.distantPast
+    var poofAt = Date.distantPast
+    var vanishing = false
+    var actUntil: Date?                       // a looping act (talk, wave, angry, think) ends then
+    var ideaAt: Date?
+    var running = false
+    var timerRect = CGRect.zero
+    var timerText: String?                    // focus countdown shown above his head
+    var focusing = false
+    var returning = false                     // walking back to the Dock after "stop"
+    var flying = false                        // off the Dock on purpose (closing a tab, a tantrum): nothing pulls him down
+    var speedOverride: CGFloat?
+    var onArrive: (() -> Void)?               // runs when a flight reaches its target
+    var crazy = false                         // tantrum: red shouting, shaking
+    var armedUntil = Date.distantPast         // typed words count only for 10 s after a tap on Option
+
+    var bubbleText: String?
+    var bubbleStyle = BubbleStyle.speech
+    var bubbleFrom = Date.distantPast         // a thought shows "..." until then
+    var bubbleUntil = Date.distantPast
+    var question: Question?
+    var yesRect = CGRect.zero, noRect = CGRect.zero, bubbleRect = CGRect.zero
+
+    var dragStart: NSPoint?
+    var dragging = false
+    var touched = false                       // clicked since he last came out by himself
+    var last = Date()
+
+    override var isFlipped: Bool { false }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    var angry: Bool { Date() < angryUntil }
+    var sad: Bool { outfit == .hoodie }
+    var home: NSScreen?                       // the display he is standing on
+    var screenFrame: CGRect { (home ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900) }
+    /// Moves him to the display the mouse is on, so he turns up where you are looking.
+    func followYou(near: Bool = false) {
+        let m = NSEvent.mouseLocation
+        guard let scr = NSScreen.screens.first(where: { $0.frame.contains(m) }) ?? NSScreen.main else { return }
+        let vf = scr.visibleFrame
+        if home != scr || near || petX < vf.minX + 40 || petX > vf.maxX - 40 {
+            let side: CGFloat = m.x < vf.midX ? 1 : -1
+            petX = min(vf.maxX - 80, max(vf.minX + 80, m.x + side * 160)); petY = 0
+        }
+        home = scr
+        window?.setFrameOrigin(NSPoint(x: petX - bounds.width / 2, y: vf.minY + petY - groundY))
+    }
+    var mouseOver: Bool {
+        let m = NSEvent.mouseLocation, vf = screenFrame
+        return abs(m.x - petX) < bodyPt * 0.4 && m.y > vf.minY + petY - 4 && m.y < vf.minY + petY + bodyPt + 8
+    }
+
+    // MARK: animation plumbing
+
+    func play(_ a: Anim, then: (() -> Void)? = nil) { anim = a; frameF = 0; dir = 1; onDone = then }
+
+    var currentFrame: Int {
+        let span = abs(anim.to - anim.from), step = min(span, Int(frameF))
+        return anim.from <= anim.to ? anim.from + step : anim.from - step
+    }
+
+    func advance(_ dt: Double) {
+        let span = Double(abs(anim.to - anim.from))
+        guard span > 0 else { return }
+        switch anim.mode {
+        case .loop: frameF = (frameF + dt * anim.fps).truncatingRemainder(dividingBy: span + 1)
+        case .pingpong:
+            frameF += dt * anim.fps * Double(dir)
+            if frameF >= span { frameF = span; dir = -1 }
+            if frameF <= 0 { frameF = 0; dir = 1 }
+        case .once:
+            if frameF < span {
+                frameF = min(span, frameF + dt * anim.fps)
+                if frameF >= span, let done = onDone { onDone = nil; done() }
+            }
+        }
+    }
+
+    var idleAnim: Anim { outfit == .jersey ? A.jerseyIdle : outfit == .hoodie ? A.hoodieIdle : A.idle }
+
+    func goIdle(think after: TimeInterval = 2) {
+        actUntil = nil
+        state = .idle
+        play(idleAnim)
+        nextThink = Date().addingTimeInterval(after + Double.random(in: 0...2))
+    }
+
+    /// Plays a looping act for a few seconds, then goes back to idle.
+    func act(_ a: Anim, for seconds: TimeInterval) {
+        guard outfit == .jacket, state == .idle || state == .walking || state == .busy && actUntil != nil else { return }
+        state = .busy; facingLeft = false
+        play(a)
+        actUntil = Date().addingTimeInterval(seconds)
+    }
+
+    /// Thinking it over with a "..." thought bubble until an answer arrives.
+    func ponder() {
+        wear(.jacket)
+        question = nil; bubbleStyle = .thought; bubbleFrom = .distantFuture
+        bubbleText = "..."; bubbleUntil = Date().addingTimeInterval(90)
+        act(A.thinking, for: 90)
+        ideaAt = nil
+    }
+
+    func talkAloud(_ line: String) { say(line); act(A.talk, for: 2.8) }
+    func waveSay(_ line: String) { say(line); act(A.wave, for: 1.5) }
+
+    // MARK: talking
+
+    func say(_ text: String, for seconds: TimeInterval = 3.2) {
+        question = nil; bubbleStyle = .speech; bubbleFrom = Date()
+        bubbleText = text; bubbleUntil = Date().addingTimeInterval(seconds)
+    }
+
+    func thinkAloud(_ text: String) {
+        question = nil; bubbleStyle = .thought; bubbleFrom = Date().addingTimeInterval(1.4)
+        bubbleText = text; bubbleUntil = Date().addingTimeInterval(5.2)
+        act(A.thinking, for: 5.2)
+        ideaAt = bubbleFrom
+    }
+
+    func ask(_ q: Question) {
+        question = q; bubbleStyle = .speech; bubbleFrom = Date()
+        bubbleText = q.text; bubbleUntil = Date().addingTimeInterval(14)
+    }
+
+    // MARK: outfits and moods
+
+    /// Swaps the outfit in a puff of smoke (no spin).
+    func wear(_ o: Outfit, line: String? = nil) {
+        guard o != outfit else { return }
+        outfit = o
+        poofAt = Date()
+        if o != .hoodie { sadUntil = .distantPast }
+        if let line { say(line) }
+        let midOneShot = state == .busy && actUntil == nil && onDone != nil
+        if state == .idle || state == .walking || (state == .busy && !midOneShot) { goIdle() }
+    }
+
+    func nextOutfit() {
+        switch outfit {
+        case .jacket, .jersey: getSad()
+        case .hoodie: wear(.jacket, line: pick(Lines.jacketOn))
+        }
+    }
+
+    func inJacket(_ body: @escaping () -> Void) { wear(.jacket); body() }
+
+    func getAngry() {
+        angryUntil = Date().addingTimeInterval(5)
+        say(pick(Lines.angry), for: 3)
+        act(A.angry, for: 5)
+    }
+
+    func getSad() {
+        wear(.hoodie, line: pick(Lines.sad))
+        sadUntil = Date().addingTimeInterval(Double.random(in: 30...45))
+    }
+
+    // MARK: behaviours
+
+    func sleep(fromIdle: Bool = false) {
+        guard state != .asleep else { return }
+        inJacket { [weak self] in
+            guard let self else { return }
+            self.sleptFromIdle = fromIdle
+            self.state = .busy; self.facingLeft = false
+            self.say(pick(Lines.sleepy), for: 2.4)
+            self.play(A.fallAsleep) { [weak self] in self?.state = .asleep; self?.play(A.asleep) }
+        }
+    }
+
+    func wake(_ line: String) {
+        guard state == .asleep else { return }
+        state = .busy
+        say(line)
+        facingLeft = false
+        play(A.wake) { [weak self] in self?.goIdle() }
+    }
+
+    func usePhone() {
+        inJacket { [weak self] in
+            guard let self else { return }
+            self.state = .busy; self.facingLeft = false
+            self.play(A.phoneOut) { [weak self] in
+                guard let self else { return }
+                self.state = .phone; self.play(A.phone); self.say(pick(Lines.phone))
+                self.nextThink = Date().addingTimeInterval(Double.random(in: 7...12))
+            }
+        }
+    }
+
+    func work() {
+        inJacket { [weak self] in
+            guard let self else { return }
+            self.state = .busy; self.facingLeft = false
+            self.play(A.laptopOpen) { [weak self] in
+                guard let self else { return }
+                self.state = .laptop; self.play(A.laptop); self.say(pick(Lines.laptop))
+                self.nextThink = Date().addingTimeInterval(Double.random(in: 10...18))
+            }
+        }
+    }
+
+    /// Puts the phone or laptop away, then runs `then`.
+    func putAway(then: @escaping () -> Void) {
+        switch state {
+        case .phone: state = .busy; play(A.phoneAway) { then() }
+        case .laptop: state = .busy; play(A.laptopClose) { then() }
+        default: then()
+        }
+    }
+
+    func walk(to p: CGPoint, fast: Bool = false) {
+        running = fast
+        target = CGPoint(x: p.x, y: 0)             // he only walks along the Dock
+        if abs(p.x - petX) > 2 { facingLeft = p.x < petX }
+        state = .walking
+        switch outfit {
+        case .jacket: play(fast ? A.run : A.walk)
+        case .hoodie: play(fast ? A.hoodieRun : A.hoodieWalk)
+        case .jersey: play(A.jerseyIdle)          // no running sheet in the kit: he bounces along
+        }
+    }
+
+    /// Runs straight to any point on the screen (y counts up from the Dock), then calls `then`.
+    func fly(to p: CGPoint, speed: CGFloat, then: (() -> Void)? = nil) {
+        actUntil = nil; onDone = nil; ideaAt = nil
+        flying = true; speedOverride = speed; onArrive = then
+        running = true; target = p
+        if abs(p.x - petX) > 2 { facingLeft = p.x < petX }
+        state = .walking
+        let a = outfit == .hoodie ? A.hoodieRun : A.run
+        if anim.sheet != a.sheet { play(a) }
+    }
+
+    /// Ends a flight: he drops back to the Dock.
+    func land() {
+        flying = false; speedOverride = nil; onArrive = nil; crazy = false
+        if state == .walking { goIdle() }
+    }
+
+    func randomSpot(ground: Bool = false) -> CGPoint {
+        let vf = screenFrame
+        let x = CGFloat.random(in: (vf.minX + 60)...(vf.maxX - 60))
+        let top = max(0, vf.height - bodyPt - 150)
+        return CGPoint(x: x, y: ground ? 0 : CGFloat.random(in: 0...top))
+    }
+
+    func hop(_ line: String) {
+        say(line, for: 2.2)
+        guard outfit == .jacket, state == .idle || state == .walking else { hopUntil = Date().addingTimeInterval(1.2); return }
+        state = .busy; facingLeft = false
+        play(A.celebrate) { [weak self] in self?.goIdle() }
+    }
+
+    func think() {
+        if focusing {                                             // he stands still while you work; only the encouraging lines move him
+            nextThink = Date().addingTimeInterval(3)
+            return
+        }
+        let idleSecs = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        if idleSecs > 300 { sleep(fromIdle: true); return }       // nobody at the keyboard: he naps
+        nextThink = Date().addingTimeInterval(Double.random(in: 2...4))
+
+        if sad {
+            if Date() > sadUntil { wear(.jacket, line: pick(Lines.sadOver)); return }
+            switch Int.random(in: 0..<100) {
+            case 0..<50: walk(to: randomSpot(ground: Bool.random()))
+            case 50..<85: say(pick(Lines.sad))
+            default: break
+            }
+            return
+        }
+        if outfit == .jersey {
+            switch Int.random(in: 0..<100) {
+            case 0..<45: walk(to: randomSpot(ground: Int.random(in: 0..<3) == 0))
+            case 45..<75: hop(pick(Lines.goal))
+            default: break
+            }
+            return
+        }
+        switch Int.random(in: 0..<100) {
+        case 0..<34: walk(to: randomSpot())
+        case 34..<46: walk(to: randomSpot(ground: true))
+        case 46..<53:                                    // comes to see what the cursor is doing
+            let m = NSEvent.mouseLocation, vf = screenFrame
+            walk(to: CGPoint(x: min(vf.maxX - 60, max(vf.minX + 60, m.x + 50)),
+                             y: min(max(0, vf.height - bodyPt - 150), max(0, m.y - vf.minY - bodyPt / 2))), fast: true)
+        case 53..<67: talkAloud(pick(Lines.selfTalk))
+        case 67..<77: thinkAloud(pick(Lines.thoughts)); nextThink = Date().addingTimeInterval(5.5)
+        case 77..<83: talkAloud(pick(Lines.selfTalk))
+        case 83..<88: work()
+        case 88..<93: getAngry()
+        case 93..<97: getSad()
+        default: ask(randomQuestion()); nextThink = Date().addingTimeInterval(14)
+        }
+    }
+
+    func randomQuestion() -> Question {
+        var qs: [Question] = []
+        switch outfit {
+        case .jacket:
+            qs.append(Question(text: "Should I get some work done?",
+                               yes: { $0.putAway { [weak p = $0] in p?.work() } },
+                               no: { $0.say("Good. I didn't want to.") }))
+            qs.append(Question(text: "Nap time?",
+                               yes: { $0.putAway { [weak p = $0] in p?.sleep() } },
+                               no: { $0.say("Fine. Coffee then.") }))
+        case .jersey:
+            qs.append(Question(text: "Did we win?", yes: { $0.hop(pick(Lines.goal)) }, no: { $0.getSad() }))
+            qs.append(Question(text: "Match over?", yes: { $0.wear(.jacket, line: pick(Lines.jacketOn)) }, no: { $0.hop("Extra time!") }))
+        case .hoodie:
+            qs.append(Question(text: "Do you still like me?",
+                               yes: { $0.wear(.jacket, line: pick(Lines.cheered)) },
+                               no: { $0.say("I knew it.") }))
+        }
+        return qs.randomElement()!
+    }
+
+    // MARK: commands (typed words, shortcuts, menu)
+
+    /// "stop": he goes back down to the Dock and stays there.
+    func stop() {
+        frozen = true
+        putAway { [weak self] in
+            guard let self else { return }
+            self.say(pick(Lines.stopped))
+            guard self.state != .asleep, self.petY > 2 else { if self.state != .asleep { self.goIdle() }; return }
+            let vf = self.screenFrame
+            let side: CGFloat = self.petX < vf.midX ? 1 : -1                 // a diagonal run down, toward the middle
+            self.returning = true
+            self.walk(to: CGPoint(x: min(vf.maxX - 60, max(vf.minX + 60, self.petX + side * self.petY * 0.7)), y: 0), fast: true)
+        }
+    }
+    func resume() { frozen = false; returning = false; say(pick(Lines.freed)); nextThink = Date().addingTimeInterval(1) }
+
+    func disappear() {
+        guard window?.isVisible == true, !vanishing else { return }
+        bubbleText = nil; question = nil; poofAt = Date(); vanishing = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.window?.orderOut(nil); self?.vanishing = false
+        }
+    }
+
+    /// Comes out of the widget keeping what he was about to say or ask.
+    func emerge() {
+        guard window?.isVisible == false else { return }
+        followYou()
+        window?.orderFrontRegardless()
+        poofAt = Date()
+        bubbleUntil = max(bubbleUntil, Date().addingTimeInterval(question == nil ? 6 : 14))
+        if state != .asleep, state != .busy { goIdle(think: 8) }
+    }
+
+    func comeBack() {
+        guard window?.isVisible == false else { return }
+        followYou()
+        window?.orderFrontRegardless()
+        poofAt = Date()
+        say(pick(Lines.returned))
+        if state != .asleep { goIdle() }
+    }
+
+    // MARK: tick
+
+    func tick() {
+        let now = Date()
+        let dt = min(0.1, now.timeIntervalSince(last)); last = now
+        guard window?.isVisible == true else { return }
+        advance(dt)
+        let vf = screenFrame
+
+        switch state {
+        case .walking:
+            if !flying, (frozen && !returning) || waiting { goIdle() } else {
+                let speed: CGFloat = speedOverride ?? (running ? 170 : sad ? 34 : 62)
+                let dx = target.x - petX, dy = target.y - petY, dist = hypot(dx, dy), step = speed * CGFloat(dt)
+                if dist <= step {
+                    petX = target.x; petY = target.y; returning = false
+                    if let arrived = onArrive { onArrive = nil; arrived() } else { goIdle() }
+                }
+                else { petX += dx / dist * step; petY += dy / dist * step }
+            }
+        case .idle, .phone, .laptop:
+            if now > nextThink, question == nil, !frozen, !waiting, !flying {
+                if state == .idle { think() } else { putAway { [weak self] in self?.goIdle() } }
+            }
+        case .asleep:
+            if sleptFromIdle,
+               CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 2 {
+                sleptFromIdle = false
+                wake(pick(Lines.back))
+            }
+        case .busy:
+            if let i = ideaAt, now > i { ideaAt = nil; if anim.sheet == "think" { play(A.idea) } }
+            if let u = actUntil, now > u { actUntil = nil; ideaAt = nil; goIdle() }
+            // Safety net: a finished one-shot with nothing queued must not leave him frozen.
+            else if actUntil == nil, onDone == nil, anim.mode == .once, frameF >= Double(abs(anim.to - anim.from)), anim.sheet != "think" { goIdle() }
+        default: break
+        }
+
+        let bouncing = now < hopUntil || (state == .walking && outfit == .jersey)
+        hopY = bouncing ? abs(sin(CGFloat(now.timeIntervalSinceReferenceDate) * 9)) * 16 : 0
+        petX = min(vf.maxX - 40, max(vf.minX + 40, petX))
+        if state != .held, !flying, petY > 0 { petY = max(0, petY - CGFloat(1100 * dt)) }   // dropped from a drag: falls back to the Dock
+        petY = min(max(0, flying ? vf.height - bodyPt * 0.45 : vf.height - bodyPt - 60), max(0, petY))
+        if state != .held {
+            let shake: CGFloat = crazy ? CGFloat.random(in: -3...3) : 0
+            window?.setFrameOrigin(NSPoint(x: petX - bounds.width / 2 + shake, y: vf.minY + petY - groundY + hopY))
+        }
+        if bubbleText != nil, now > bubbleUntil { bubbleText = nil; question = nil }
+        needsDisplay = true
+    }
+
+    // MARK: drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, let sheet = sheets[anim.sheet],
+              let img = sheet.frame(currentFrame) else { return }
+        let now = Date()
+        let s = bodyPt / sheet.bodyH
+        let w = CGFloat(sheet.frameW) * s, h = CGFloat(sheet.frameH) * s
+        let cx = bounds.midX
+        let rect = CGRect(x: cx - w / 2, y: groundY - (CGFloat(sheet.frameH) - sheet.baseline) * s, width: w, height: h)
+        let poof = now.timeIntervalSince(poofAt)
+
+        ctx.interpolationQuality = .high
+        if !(vanishing && poof > 0.12) {
+            ctx.saveGState()
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+            if facingLeft { ctx.translateBy(x: cx * 2, y: 0); ctx.scaleBy(x: -1, y: 1) }
+            ctx.draw(img, in: rect)
+            ctx.endTransparencyLayer()
+            ctx.restoreGState()
+        }
+
+        let headY = groundY + bodyPt
+        if let tt = timerText, !vanishing {
+            let font = NSFont(name: "Menlo-Bold", size: 11) ?? .boldSystemFont(ofSize: 11)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.white]
+            let sz = (tt as NSString).size(withAttributes: attrs)
+            let sitting = state == .laptop || state == .asleep
+            let r = CGRect(x: cx - sz.width / 2 - 6, y: groundY + bodyPt * (sitting ? 0.8 : 1.0) + 5, width: sz.width + 12, height: sz.height + 4)
+            timerRect = r
+            NSColor.black.setFill(); NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4).fill()
+            NSColor(red: 0.96, green: 0.82, blue: 0.36, alpha: 1).setStroke()
+            let b = NSBezierPath(roundedRect: r.insetBy(dx: 1, dy: 1), xRadius: 3, yRadius: 3); b.lineWidth = 1.5; b.stroke()
+            (tt as NSString).draw(at: CGPoint(x: r.minX + 6, y: r.minY + 2), withAttributes: attrs)
+        }
+        let t = now.timeIntervalSinceReferenceDate
+        if sad, !vanishing { drawRainCloud(ctx, cx: cx, y: headY + 8, t: t) }
+        if crazy, !vanishing { drawAngerMark(ctx, at: CGPoint(x: cx + (facingLeft ? -22 : 22), y: headY - 8), t: t) }
+        if state == .asleep, bubbleText == nil { drawZs(cx: cx, t: t) }
+        if poof < 0.5 { drawPoof(ctx, cx: cx, cy: groundY + bodyPt * 0.5, p: CGFloat(poof / 0.5)) }
+        drawBubble(cx: cx, now: now)
+    }
+
+    func drawZs(cx: CGFloat, t: TimeInterval) {
+        for i in 0..<3 {
+            let p = (t * 0.5 + Double(i) * 0.33).truncatingRemainder(dividingBy: 1)
+            let font = NSFont(name: "Menlo-Bold", size: 9 + CGFloat(p) * 7) ?? .boldSystemFont(ofSize: 11)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font,
+                .foregroundColor: NSColor.white.withAlphaComponent(CGFloat(1 - p)),
+                .strokeColor: NSColor.black.withAlphaComponent(CGFloat(1 - p)), .strokeWidth: -3]
+            ("z" as NSString).draw(at: CGPoint(x: cx + 10 + CGFloat(p) * 22, y: groundY + bodyPt * 0.5 + CGFloat(p) * 36), withAttributes: attrs)
+        }
+    }
+
+    func drawAngerMark(_ ctx: CGContext, at p: CGPoint, t: TimeInterval) {
+        let u: CGFloat = 2.6 * (1 + 0.18 * sin(CGFloat(t) * 12))         // pulsing cross-shaped vein
+        ctx.setFillColor(NSColor(red: 0.9, green: 0.08, blue: 0.08, alpha: 1).cgColor)
+        for (dx, dy) in [(-2, 1), (-2, 2), (-1, 2), (1, 2), (2, 2), (2, 1), (-2, -1), (-2, -2), (-1, -2), (1, -2), (2, -2), (2, -1)] as [(CGFloat, CGFloat)] {
+            ctx.fill(CGRect(x: p.x + dx * u, y: p.y + dy * u, width: u, height: u))
+        }
+    }
+
+    func drawRainCloud(_ ctx: CGContext, cx: CGFloat, y: CGFloat, t: TimeInterval) {
+        let u: CGFloat = 3
+        func blocks(_ rs: [CGRect]) { for r in rs { ctx.fill(CGRect(x: cx + r.minX * u, y: y + r.minY * u, width: r.width * u, height: r.height * u)) } }
+        ctx.setFillColor(NSColor(white: 0.08, alpha: 1).cgColor)          // outline
+        blocks([CGRect(x: -7, y: -1, width: 14, height: 5), CGRect(x: -5, y: 3, width: 6, height: 3), CGRect(x: 0, y: 3, width: 5, height: 4)])
+        ctx.setFillColor(NSColor(white: 0.62, alpha: 1).cgColor)
+        blocks([CGRect(x: -6, y: 0, width: 12, height: 3), CGRect(x: -4, y: 3, width: 4, height: 2), CGRect(x: 1, y: 3, width: 3, height: 3)])
+        ctx.setFillColor(NSColor(red: 0.35, green: 0.62, blue: 0.95, alpha: 1).cgColor)
+        for i in 0..<4 {                                                   // drops
+            let p = CGFloat((t * 1.6 + Double(i) * 0.27).truncatingRemainder(dividingBy: 1))
+            ctx.fill(CGRect(x: cx + (CGFloat(i) * 3.4 - 5.5) * u, y: y - 2 * u - p * 20, width: 2, height: 5))
+        }
+    }
+
+    func drawPoof(_ ctx: CGContext, cx: CGFloat, cy: CGFloat, p: CGFloat) {
+        if p < 0.45 {
+            let r = bodyPt * 0.36
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fillEllipse(in: CGRect(x: cx - r, y: cy - r * 1.3, width: r * 2, height: r * 2.6))
+        }
+        let n = 7
+        for i in 0..<n {
+            let a = CGFloat(i) / CGFloat(n) * 2 * .pi
+            let d = bodyPt * (0.12 + 0.42 * p), r = bodyPt * (0.3 - 0.2 * p)
+            let c = CGRect(x: cx + cos(a) * d - r, y: cy + sin(a) * d * 1.1 - r, width: r * 2, height: r * 2)
+            ctx.setFillColor(NSColor.white.withAlphaComponent(1 - p * 0.7).cgColor); ctx.fillEllipse(in: c)
+            ctx.setStrokeColor(NSColor.black.withAlphaComponent(1 - p).cgColor); ctx.setLineWidth(2); ctx.strokeEllipse(in: c)
+        }
+    }
+
+    func drawBubble(cx: CGFloat, now: Date) {
+        guard var text = bubbleText else { bubbleRect = .zero; return }
+        if bubbleStyle == .thought, now < bubbleFrom {
+            text = String(repeating: ".", count: 1 + Int(now.timeIntervalSinceReferenceDate * 3) % 3)
+        }
+        let font = crazy ? NSFont(name: "Menlo-Bold", size: 15) ?? .boldSystemFont(ofSize: 15)              // shouting
+                         : NSFont(name: "Menlo", size: 11.5) ?? .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font,
+            .foregroundColor: crazy ? NSColor(red: 0.85, green: 0.05, blue: 0.05, alpha: 1) : NSColor.black]
+        let maxW: CGFloat = 230
+        let ts = (text as NSString).boundingRect(with: CGSize(width: maxW, height: 200), options: [.usesLineFragmentOrigin], attributes: attrs).size
+        let padX: CGFloat = 11, padY: CGFloat = 8
+        let btnH: CGFloat = question == nil ? 0 : 28
+        let bw = max(ts.width + padX * 2, question == nil ? 34 : 170), bh = ts.height + padY * 2 + btnH
+        let sitting = state == .asleep || state == .laptop
+        let by = groundY + bodyPt * (state == .asleep ? 0.62 : sitting ? 0.86 : 1.12) + (sad ? 30 : 14) + (timerText != nil ? 20 : 0)
+        var bx = cx - 16
+        if let win = window {                                             // keep the bubble on the screen
+            let vf = screenFrame
+            bx = min(vf.maxX - 8 - bw - win.frame.minX, max(vf.minX + 8 - win.frame.minX, bx))
+        }
+        bx = min(bounds.maxX - bw - 8, max(8, bx))
+        bubbleRect = CGRect(x: bx, y: by, width: bw, height: bh)
+
+        if bubbleStyle == .thought {
+            let path = NSBezierPath(roundedRect: bubbleRect, xRadius: 13, yRadius: 13)
+            NSColor.white.setFill(); path.fill()
+            NSColor.black.setStroke(); path.lineWidth = 2; path.stroke()
+            for (i, r) in [4.5, 3.0].enumerated() {
+                let c = NSBezierPath(ovalIn: CGRect(x: cx + 2 - CGFloat(i) * 6, y: by - 12 - CGFloat(i) * 8, width: r * 2, height: r * 2))
+                NSColor.white.setFill(); c.fill(); c.lineWidth = 2; c.stroke()
+            }
+        } else {
+            NSColor.black.setFill()
+            bubbleRect.offsetBy(dx: 3, dy: -3).fill()                     // hard shadow
+            NSColor.white.setFill(); bubbleRect.fill()
+            NSColor.black.setStroke()
+            let border = NSBezierPath(rect: bubbleRect.insetBy(dx: 1, dy: 1)); border.lineWidth = 2; border.stroke()
+            let tx = min(bubbleRect.maxX - 26, max(bubbleRect.minX + 6, cx - 4))
+            let tail = NSBezierPath()
+            tail.move(to: CGPoint(x: tx, y: by + 1)); tail.line(to: CGPoint(x: tx + 5, y: by - 10)); tail.line(to: CGPoint(x: tx + 17, y: by + 1)); tail.close()
+            NSColor.white.setFill(); tail.fill()
+            let edge = NSBezierPath(); edge.lineWidth = 2
+            edge.move(to: CGPoint(x: tx, y: by + 1)); edge.line(to: CGPoint(x: tx + 5, y: by - 10)); edge.line(to: CGPoint(x: tx + 17, y: by + 1)); edge.stroke()
+        }
+        (text as NSString).draw(with: CGRect(x: bx + padX, y: by + padY + btnH, width: maxW, height: ts.height),
+                                options: [.usesLineFragmentOrigin], attributes: attrs)
+
+        if let q = question {
+            let w = (bw - padX * 2 - 8) / 2
+            yesRect = CGRect(x: bx + padX, y: by + 7, width: w, height: 21)
+            noRect = CGRect(x: bx + padX + w + 8, y: by + 7, width: w, height: 21)
+            for (r, label, colour) in [(yesRect, q.yesLabel, NSColor(red: 0.96, green: 0.82, blue: 0.36, alpha: 1)),
+                                       (noRect, q.noLabel, NSColor(red: 0.95, green: 0.55, blue: 0.6, alpha: 1))] {
+                colour.setFill(); r.fill()
+                let p = NSBezierPath(rect: r.insetBy(dx: 1, dy: 1)); p.lineWidth = 2; p.stroke()
+                let la: [NSAttributedString.Key: Any] = [.font: NSFont(name: "Menlo-Bold", size: 10.5) ?? .boldSystemFont(ofSize: 10.5), .foregroundColor: NSColor.black]
+                let ls = (label as NSString).size(withAttributes: la)
+                (label as NSString).draw(at: CGPoint(x: r.midX - ls.width / 2, y: r.midY - ls.height / 2), withAttributes: la)
+            }
+        } else { yesRect = .zero; noRect = .zero }
+    }
+
+    // MARK: mouse
+
+    override func mouseDown(with event: NSEvent) {
+        touched = true
+        let p = convert(event.locationInWindow, from: nil)
+        if timerText != nil, timerRect.insetBy(dx: -4, dy: -4).contains(p) {       // a click on the timer ends the session
+            (NSApp.delegate as? AppDelegate)?.stopFocus(finished: false)
+            return
+        }
+        if flying { return }                             // busy with a tab or a tantrum: not pickable
+        if let q = question {
+            if yesRect.contains(p) { question = nil; bubbleText = nil; q.yes(self); return }
+            if noRect.contains(p) { question = nil; bubbleText = nil; q.no(self); return }
+            if bubbleRect.contains(p) { return }
+        }
+        dragStart = NSEvent.mouseLocation
+        dragging = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = dragStart else { return }
+        let m = NSEvent.mouseLocation, vf = screenFrame
+        if !dragging, hypot(m.x - start.x, m.y - start.y) > 5 {
+            guard state != .busy, state != .asleep else { return }
+            dragging = true
+            state = .held
+            play(idleAnim)
+            say(pick(Lines.held), for: 1.6)
+        }
+        if dragging {
+            petX = m.x
+            petY = max(0, m.y - vf.minY - bodyPt * 0.6)
+            window?.setFrameOrigin(NSPoint(x: petX - bounds.width / 2, y: vf.minY + petY - groundY))
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { dragStart = nil; dragging = false }
+        if dragging {
+            if let card = (NSApp.delegate as? AppDelegate)?.widget.cardOnScreen, card.insetBy(dx: -10, dy: -10).contains(NSEvent.mouseLocation) {
+                goIdle(think: 3); petY = 0; disappear()                      // dropped on the widget: he goes home
+                return
+            }
+            say(pick(Lines.dropped), for: 1.8); goIdle(think: 3); return
+        }
+        guard dragStart != nil else { return }
+        if event.clickCount >= 2 {                       // double-click: next outfit
+            if state == .asleep { return }
+            putAway { [weak self] in self?.nextOutfit() }
+            return
+        }
+        switch state {
+        case .asleep: wake(pick(Lines.woken))
+        case .phone: say(pick(Lines.phoneCaught)); putAway { [weak self] in self?.goIdle(think: 3) }
+        case .laptop: say(pick(Lines.laptopPoked))
+        case .idle, .walking:
+            if state == .walking { goIdle() }
+            if angry { say("Stop poking me!") }
+            else if sad { if Bool.random() { wear(.jacket, line: pick(Lines.cheered)) } else { say(pick(Lines.sad)) } }
+            else if outfit == .jersey { hop(pick(Lines.goal)) }
+            else if Int.random(in: 0..<4) == 0 { ask(randomQuestion()) }
+            else { waveSay(pick(Lines.poked + [Lines.greeting()])) }
+            nextThink = Date().addingTimeInterval(question == nil ? 4 : 14)
+        default: break
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        NSMenu.popUpContextMenu((NSApp.delegate as! AppDelegate).buildMenu(), with: event, for: self)
+    }
+}
+
+// MARK: text panel
+
+final class KeyPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+final class InputPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
+    let panel: KeyPanel
+    let field = NSTextField()
+    var onDone: ((String?) -> Void)?
+    var finished = false
+
+    init(title: String, width: CGFloat, at origin: NSPoint) {
+        panel = KeyPanel(contentRect: NSRect(x: origin.x, y: origin.y, width: width, height: 70),
+                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        super.init()
+        panel.level = .statusBar
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.delegate = self
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 70))
+        box.wantsLayer = true
+        box.layer?.backgroundColor = NSColor.white.cgColor
+        box.layer?.borderColor = NSColor.black.cgColor
+        box.layer?.borderWidth = 2
+        let label = NSTextField(labelWithString: title)
+        label.font = NSFont(name: "Menlo-Bold", size: 11) ?? .boldSystemFont(ofSize: 11)
+        label.textColor = .black
+        label.frame = NSRect(x: 12, y: 44, width: width - 24, height: 16)
+        field.frame = NSRect(x: 12, y: 12, width: width - 24, height: 24)
+        field.font = NSFont(name: "Menlo", size: 13) ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
+        field.textColor = .black
+        field.backgroundColor = NSColor(white: 0.94, alpha: 1)
+        field.isBordered = false
+        field.focusRingType = .none
+        field.delegate = self
+        field.placeholderString = "type, then Enter (Esc cancels)"
+        box.addSubview(label); box.addSubview(field)
+        panel.contentView = box
+    }
+
+    func show(_ done: @escaping (String?) -> Void) {
+        onDone = done
+        NSApp.activate(ignoringOtherApps: true)
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(field)
+    }
+
+    func finish(_ text: String?) {
+        guard !finished else { return }
+        finished = true
+        panel.orderOut(nil)
+        let clean = text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        onDone?(clean?.isEmpty == false ? clean : nil)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy sel: Selector) -> Bool {
+        if sel == #selector(NSResponder.insertNewline(_:)) { finish(field.stringValue); return true }
+        if sel == #selector(NSResponder.cancelOperation(_:)) { finish(nil); return true }
+        return false
+    }
+
+    func windowDidResignKey(_ notification: Notification) { finish(nil) }
+}
+
+// MARK: hot keys
+
+func hotKeyHandler(_ next: EventHandlerCallRef?, _ event: EventRef?, _ userData: UnsafeMutableRawPointer?) -> OSStatus {
+    var hk = EventHotKeyID()
+    GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
+                      MemoryLayout<EventHotKeyID>.size, nil, &hk)
+    let id = Int(hk.id)
+    DispatchQueue.main.async { (NSApp.delegate as? AppDelegate)?.hotKey(id) }
+    return noErr
+}
+
+// MARK: Instinct (an iMessage contact)
+
+struct Incoming {
+    let row: Int64
+    let text: String?
+    let audio: [String]
+}
+
+/// Sends through the Messages app and reads replies from the Messages database (needs Full Disk Access).
+final class Instinct {
+    let handle = "+16282908986"
+    let dbPath = NSHomeDirectory() + "/Library/Messages/chat.db"
+    var lastRow: Int64 = 0
+    var watchUntil = Date.distantPast
+
+    private func query<T>(_ sql: String, bind: [String] = [], bindInt: Int64? = nil, row: (OpaquePointer) -> T) -> [T]? {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { sqlite3_close(db); return nil }
+        defer { sqlite3_close(db) }
+        var st: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK, let stmt = st else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        var i: Int32 = 1
+        for b in bind { sqlite3_bind_text(stmt, i, b, -1, transient); i += 1 }
+        if let n = bindInt { sqlite3_bind_int64(stmt, i, n) }
+        var out: [T] = []
+        while true {
+            let rc = sqlite3_step(stmt)
+            if rc == SQLITE_ROW { out.append(row(stmt)) } else if rc == SQLITE_DONE { break } else { return nil }
+        }
+        return out
+    }
+
+    /// The newest message id, or nil when the database can't be read.
+    func newestRow() -> Int64? {
+        query("SELECT IFNULL(MAX(ROWID), 0) FROM message") { sqlite3_column_int64($0, 0) }?.first
+    }
+
+    func fetchNew() -> [Incoming] {
+        let sql = """
+            SELECT m.ROWID, m.text, m.attributedBody FROM message m JOIN handle h ON m.handle_id = h.ROWID
+            WHERE h.id = ? AND m.is_from_me = 0 AND m.ROWID > ? ORDER BY m.ROWID
+            """
+        let rows = query(sql, bind: [handle], bindInt: lastRow) { st -> (Int64, String?) in
+            let id = sqlite3_column_int64(st, 0)
+            var text = sqlite3_column_text(st, 1).map { String(cString: $0) }
+            if (text ?? "").isEmpty, let bytes = sqlite3_column_blob(st, 2) {
+                text = Instinct.decode(Data(bytes: bytes, count: Int(sqlite3_column_bytes(st, 2))))
+            }
+            return (id, text)
+        } ?? []
+        return rows.map { id, text in
+            let audio = audioFiles(row: id).map { $0.path }
+            let clean = text?.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return Incoming(row: id, text: (clean ?? "").isEmpty ? nil : clean, audio: audio)
+        }
+    }
+
+    /// The audio attachments of one message, as they are right now. While Messages is still downloading one, its path can be
+    /// empty or point to a file that isn't there yet, so callers ask again until it is ready.
+    func audioFiles(row: Int64) -> [(path: String, state: Int)] {
+        let rows = query("SELECT IFNULL(a.filename, ''), IFNULL(a.mime_type, ''), IFNULL(a.transfer_state, -1) FROM attachment a JOIN message_attachment_join j ON a.ROWID = j.attachment_id WHERE j.message_id = ?",
+                         bindInt: row) { st -> (String, String, Int) in
+            (String(cString: sqlite3_column_text(st, 0)), String(cString: sqlite3_column_text(st, 1)), Int(sqlite3_column_int64(st, 2)))
+        } ?? []
+        return rows.filter { f, mime, _ in
+            mime.hasPrefix("audio/") || ["caf", "m4a", "mp3", "amr", "wav", "aac", "opus"].contains((f as NSString).pathExtension.lowercased()) || (f.isEmpty && mime.isEmpty)
+        }.map { (($0.0 as NSString).expandingTildeInPath, $0.2) }
+    }
+
+    /// The first audio file of a message that is really on disk, or nil while it is still arriving.
+    func readyAudio(row: Int64) -> String? {
+        audioFiles(row: row).map { $0.path }.first { p in
+            !p.isEmpty && ((try? FileManager.default.attributesOfItem(atPath: p)[.size] as? NSNumber)?.intValue ?? 0) > 200
+        }
+    }
+
+    /// Newer macOS keeps the text inside an archived attributed string; this pulls the plain string out of it.
+    static func decode(_ data: Data) -> String? {
+        guard let r = data.range(of: Data("NSString".utf8)) else { return nil }
+        var i = r.upperBound
+        let end = min(data.count, i + 12)
+        while i < end, data[i] != 0x2B { i += 1 }
+        guard i < end else { return nil }
+        i += 1
+        guard i < data.count else { return nil }
+        var len = Int(data[i]); i += 1
+        if len == 0x81, i + 2 <= data.count { len = Int(data[i]) | Int(data[i + 1]) << 8; i += 2 }
+        else if len == 0x82, i + 4 <= data.count { len = Int(data[i]) | Int(data[i + 1]) << 8 | Int(data[i + 2]) << 16 | Int(data[i + 3]) << 24; i += 4 }
+        guard len > 0, i + len <= data.count else { return nil }
+        return String(data: data.subdata(in: i..<(i + len)), encoding: .utf8)
+    }
+
+    /// Sends a text through Messages. Returns an error message, or nil when it went out.
+    func send(_ text: String) -> String? {
+        let safe = text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let src = """
+            tell application "Messages"
+                set svc to 1st account whose service type = iMessage
+                send "\(safe)" to participant "\(handle)" of svc
+            end tell
+            """
+        var err: NSDictionary?
+        NSAppleScript(source: src)?.executeAndReturnError(&err)
+        return err.map { ($0[NSAppleScript.errorMessage] as? String) ?? "Messages refused." }
+    }
+}
+
+/// Microphone to text, on this Mac where the system supports it.
+final class Recorder {
+    let engine = AVAudioEngine()
+    let recognizer = SFSpeechRecognizer()
+    var request: SFSpeechAudioBufferRecognitionRequest?
+    var task: SFSpeechRecognitionTask?
+    var text = ""
+    var running = false
+
+    func start(onText: @escaping (String) -> Void, onError: @escaping (String) -> Void) {
+        SFSpeechRecognizer.requestAuthorization { status in
+            DispatchQueue.main.async {
+                guard status == .authorized else { onError("Allow Speech Recognition for DockPet in Privacy settings."); return }
+                AVCaptureDevice.requestAccess(for: .audio) { ok in
+                    DispatchQueue.main.async {
+                        guard ok else { onError("Allow the microphone for DockPet in Privacy settings."); return }
+                        self.begin(onText, onError)
+                    }
+                }
+            }
+        }
+    }
+
+    private func begin(_ onText: @escaping (String) -> Void, _ onError: @escaping (String) -> Void) {
+        guard let rec = recognizer, rec.isAvailable else { onError("Speech recognition isn't available right now."); return }
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        if rec.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
+        request = req; text = ""
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buf, _ in req.append(buf) }
+        engine.prepare()
+        do { try engine.start() } catch { onError("I couldn't start the microphone."); return }
+        running = true
+        task = rec.recognitionTask(with: req) { [weak self] result, _ in
+            guard let r = result else { return }
+            DispatchQueue.main.async { self?.text = r.bestTranscription.formattedString; if self?.running == true { onText(self?.text ?? "") } }
+        }
+    }
+
+    func stop(_ done: @escaping (String) -> Void) {
+        guard running else { done(""); return }
+        running = false
+        engine.stop(); engine.inputNode.removeTap(onBus: 0)
+        request?.endAudio()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {                 // the last words arrive a moment later
+            self.task?.cancel(); self.task = nil; self.request = nil
+            done(self.text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+    }
+}
+
+// MARK: his voice (the Mac's own Arabic and English voices)
+
+final class Voice: NSObject, AVSpeechSynthesizerDelegate {
+    let synth = AVSpeechSynthesizer()
+    var onDone: (() -> Void)?
+
+    static func isArabic(_ text: String) -> Bool { text.unicodeScalars.contains { (0x0600...0x06FF).contains($0.value) } }
+
+    func say(_ text: String, done: (() -> Void)? = nil) {
+        synth.stopSpeaking(at: .immediate)
+        let u = AVSpeechUtterance(string: text)
+        if Voice.isArabic(text) {
+            u.voice = AVSpeechSynthesisVoice(language: "ar-001") ?? AVSpeechSynthesisVoice(language: "ar-SA")
+        } else {
+            let en = AVSpeechSynthesisVoice.speechVoices().filter { $0.language == "en-US" }
+            u.voice = en.first { $0.name.hasPrefix("Reed") } ?? en.first { $0.name.hasPrefix("Eddy") } ?? AVSpeechSynthesisVoice(language: "en-US")
+        }
+        onDone = done
+        synth.delegate = self
+        synth.speak(u)
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        DispatchQueue.main.async { let d = self.onDone; self.onDone = nil; d?() }
+    }
+}
+
+// MARK: focus session window (shown before every session)
+
+final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
+final class FocusSettings: NSObject {
+    static let defaultSites = "google.com, claude.ai, wikipedia.org, github.com, stackoverflow.com, notion.so"
+    static let defaultApps = "Google Chrome, Preview, Notes"
+    var window: NSWindow?
+    let minutes = NSTextField(), extraSites = NSTextField()
+    var appBoxes: [NSButton] = [], siteBoxes: [NSButton] = []
+    var onStart: (() -> Void)?
+    var chromeHosts: () -> [String] = { [] }
+    var currentHost: String?                  // the site you are on when the window opens: ticked for you
+
+    static var minutesValue: Int { let m = UserDefaults.standard.integer(forKey: "focusMinutes"); return m > 0 ? m : 25 }
+    static func list(_ key: String, _ fallback: String) -> [String] {
+        (UserDefaults.standard.string(forKey: key) ?? fallback).split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty }
+    }
+    static var siteList: [String] { list("focusSites", defaultSites) }
+    static var appList: [String] { list("focusApps", defaultApps) }
+
+    private func checklist(_ items: [(String, Bool)], frame: NSRect, into v: NSView) -> [NSButton] {
+        let scroll = NSScrollView(frame: frame)
+        scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
+        let doc = FlippedView(frame: NSRect(x: 0, y: 0, width: frame.width - 18, height: max(frame.height - 2, CGFloat(items.count) * 22 + 6)))
+        var boxes: [NSButton] = []
+        for (n, item) in items.enumerated() {
+            let b = NSButton(checkboxWithTitle: item.0, target: nil, action: nil)
+            b.state = item.1 ? .on : .off
+            b.frame = NSRect(x: 8, y: 4 + CGFloat(n) * 22, width: frame.width - 34, height: 20)
+            doc.addSubview(b); boxes.append(b)
+        }
+        scroll.documentView = doc
+        v.addSubview(scroll)
+        return boxes
+    }
+
+    /// Lists what is running and open right now, so each session is chosen from scratch.
+    func show() {
+        window?.orderOut(nil)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 560), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        w.title = "New focus session"
+        w.isReleasedWhenClosed = false
+        w.level = .floating
+        let v = w.contentView!
+        func label(_ t: String, _ y: CGFloat, bold: Bool = true) {
+            let l = NSTextField(labelWithString: t); l.frame = NSRect(x: 20, y: y, width: 440, height: 18)
+            l.font = bold ? .boldSystemFont(ofSize: 12) : .systemFont(ofSize: 11); if !bold { l.textColor = .secondaryLabelColor }
+            v.addSubview(l)
+        }
+        label("Minutes", 528)
+        minutes.frame = NSRect(x: 20, y: 500, width: 80, height: 24); minutes.stringValue = String(FocusSettings.minutesValue); v.addSubview(minutes)
+
+        let savedApps = FocusSettings.appList
+        var apps = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap { $0.localizedName }.filter { $0 != "DockPet" }
+        for a in (UserDefaults.standard.string(forKey: "focusApps") ?? FocusSettings.defaultApps).split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces) })
+            where !a.isEmpty && !apps.contains(where: { $0.lowercased() == a.lowercased() }) { apps.append(a) }
+        apps = Array(Set(apps)).sorted { $0.lowercased() < $1.lowercased() }
+        label("Apps you may use (any other app gets hidden)", 470)
+        appBoxes = checklist(apps.map { ($0, savedApps.contains($0.lowercased())) }, frame: NSRect(x: 20, y: 330, width: 440, height: 136), into: v)
+
+        let savedSites = FocusSettings.siteList
+        func allowed(_ h: String) -> Bool { savedSites.contains { h == $0 || h.hasSuffix("." + $0) } }
+        let hosts = Array(Set(chromeHosts())).sorted()
+        label("Websites open in Chrome now (unticked ones get closed)", 302)
+        siteBoxes = checklist(hosts.map { ($0, allowed($0) || $0 == currentHost) }, frame: NSRect(x: 20, y: 162, width: 440, height: 136), into: v)
+
+        label("More websites to allow (comma separated)", 134)
+        extraSites.frame = NSRect(x: 20, y: 88, width: 440, height: 44)
+        extraSites.cell?.wraps = true; extraSites.cell?.isScrollable = false; extraSites.usesSingleLineMode = false
+        extraSites.stringValue = savedSites.filter { s in !hosts.contains { $0 == s || $0.hasSuffix("." + s) } }.joined(separator: ", ")
+        v.addSubview(extraSites)
+        label("To stop a session: click the timer above his head, or press Option+F.", 60, bold: false)
+
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelIt)); cancel.frame = NSRect(x: 262, y: 14, width: 90, height: 32)
+        let start = NSButton(title: "Start", target: self, action: #selector(startIt)); start.frame = NSRect(x: 354, y: 14, width: 108, height: 32)
+        start.keyEquivalent = "\r"; cancel.keyEquivalent = "\u{1b}"
+        v.addSubview(cancel); v.addSubview(start)
+        window = w
+        w.center()
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    @objc func cancelIt() { window?.orderOut(nil) }
+
+    @objc func startIt() {
+        UserDefaults.standard.set(max(1, min(600, minutes.integerValue)), forKey: "focusMinutes")
+        UserDefaults.standard.set(appBoxes.filter { $0.state == .on }.map { $0.title }.joined(separator: ", "), forKey: "focusApps")
+        let typed = extraSites.stringValue.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .map { $0.replacingOccurrences(of: "https://", with: "").replacingOccurrences(of: "http://", with: "").replacingOccurrences(of: "www.", with: "") }
+            .map { String($0.split(separator: "/").first ?? "") }.filter { !$0.isEmpty }
+        let sites = siteBoxes.filter { $0.state == .on }.map { $0.title } + typed
+        UserDefaults.standard.set(Array(Set(sites)).sorted().joined(separator: ", "), forKey: "focusSites")
+        window?.orderOut(nil)
+        onStart?()
+    }
+}
+
+// MARK: the widget
+
+/// A card on the desktop where he lives while he is off the Dock. Click it and he comes out to the Dock
+/// (the one in the card goes to sleep); click it again and he goes back in.
+final class WidgetView: NSView {
+    unowned let pet: PetView
+    let card = CGRect(x: 150, y: 14, width: 320, height: 180)
+    let body: CGFloat = 60
+    var floorY: CGFloat { card.minY + 20 }
+
+    enum Mode { case idle, moving, acting, away }
+    var mode = Mode.idle
+    var leaving = false
+    var nextVisit = Date().addingTimeInterval(Double.random(in: 240...360))   // he comes out by himself about every 5 minutes
+    var visitEnd: Date?
+    var visitBye = false
+    static let visit = ["So you won't get me out of there?", "Don't you wanna talk to me?", "Hello? I've been in that card for ages.",
+                        "You forgot about me, didn't you.", "بقولك إيه... مش هتطلعني؟", "Like... am I a wallpaper to you?",
+                        "See, I just wanted to say hi.", "Nobody clicks the card anymore..."]
+    static let visitBye = ["Fine. Back in I go.", "Okay. I'll be in the card. Alone.", "Whatever. Call me.", "ماشي. أنا راجع."]
+    var x: CGFloat = 310
+    var facingLeft = false
+    var anim = A.idle
+    var frameF: Double = 0
+    var dir = 1
+    var onDone: (() -> Void)?
+    var targetX: CGFloat = 0
+    var fast = false
+    var arrive: (() -> Void)?
+    var actUntil = Date.distantFuture
+    var actDone: (() -> Void)?
+    var next = Date().addingTimeInterval(2.5)
+    var text: String?
+    var thought = false
+    var textUntil = Date.distantPast
+    var poofAt = Date.distantPast
+    var hopUntil = Date.distantPast
+    var lastHover = Date.distantPast
+    var lastPetText: String?
+    var last = Date()
+    var dragFrom: NSPoint?
+    var winFrom = NSPoint.zero
+    var dragged = false
+    var lastKind = -1
+
+    static let lines = ["See, I live in here now.", "Like... nice card, right?", "Did you drink water?", "Yalla, one more page.",
+                        "Okay okay, focus.", "Who keeps moving these windows?", "Hmm hm hmm...", "Is it lunch yet?",
+                        "You good over there?", "I can see your whole desktop from here.", "Don't mind me.",
+                        "Click the card and I'll come out.", "So... what are we doing today?", "Tabs. So many tabs."]
+    static let thoughts = ["Koshary or shawarma...", "Do pixels dream?", "What was that deadline again?",
+                           "If I stand still, am I a wallpaper?", "Should I go outside?", "Is he studying or scrolling?"]
+    static let outside = ["Whoa. It's big out here.", "Just stretching my legs.", "Nothing here but wallpaper.", "Fresh air!"]
+    static let backIn = ["Back. Missed me?", "Okay, home again.", "Too much space out there."]
+    static let hover = ["Oh, hey \(Lines.name).", "Click and I'll come out.", "Need me on the Dock?", "Yes?"]
+    static let woke = ["I'm in here now.", "Home sweet card.", "Call me if you need me."]
+
+    init(pet: PetView) {
+        self.pet = pet
+        super.init(frame: NSRect(x: 0, y: 0, width: 620, height: 208))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    // MARK: animation
+
+    func play(_ a: Anim, then: (() -> Void)? = nil) { anim = a; frameF = 0; dir = 1; onDone = then }
+
+    var currentFrame: Int {
+        let span = abs(anim.to - anim.from), step = min(span, Int(frameF))
+        return anim.from <= anim.to ? anim.from + step : anim.from - step
+    }
+
+    func advance(_ dt: Double) {
+        let span = Double(abs(anim.to - anim.from))
+        guard span > 0 else { return }
+        switch anim.mode {
+        case .loop: frameF = (frameF + dt * anim.fps).truncatingRemainder(dividingBy: span + 1)
+        case .pingpong:
+            frameF += dt * anim.fps * Double(dir)
+            if frameF >= span { frameF = span; dir = -1 }
+            if frameF <= 0 { frameF = 0; dir = 1 }
+        case .once:
+            if frameF < span {
+                frameF = min(span, frameF + dt * anim.fps)
+                if frameF >= span, let done = onDone { onDone = nil; done() }
+            }
+        }
+    }
+
+    func goIdle(after: TimeInterval = 3) {
+        mode = .idle; facingLeft = false; arrive = nil; actDone = nil; onDone = nil
+        play(A.idle)
+        next = Date().addingTimeInterval(after + Double.random(in: 0...3))
+    }
+
+    func act(_ a: Anim, for seconds: TimeInterval, then: (() -> Void)? = nil) {
+        mode = .acting; facingLeft = false
+        play(a)
+        actUntil = Date().addingTimeInterval(seconds); actDone = then
+    }
+
+    func once(_ a: Anim, then: @escaping () -> Void) {
+        mode = .acting; facingLeft = false
+        actUntil = .distantFuture; actDone = nil
+        play(a, then: then)
+    }
+
+    func go(to tx: CGFloat, fast: Bool = false, then: (() -> Void)? = nil) {
+        mode = .moving; targetX = tx; self.fast = fast; arrive = then
+        facingLeft = tx < x
+        play(fast ? A.run : A.walk)
+    }
+
+    func say(_ t: String, for seconds: TimeInterval = 3.4, thought: Bool = false) {
+        text = t; self.thought = thought; textUntil = Date().addingTimeInterval(seconds)
+    }
+
+    // MARK: what he does by himself
+
+    func choose() {
+        var k = Int.random(in: 0..<10)
+        if k == lastKind { k = (k + 1) % 10 }
+        lastKind = k
+        let inside = card.minX + 36 ... card.maxX - 36
+        switch k {
+        case 0, 1: go(to: CGFloat.random(in: inside))
+        case 2: say(pick(Self.lines + [timeLine()])); act(A.talk, for: 3)
+        case 3: say(pick(Self.thoughts), for: 4.5, thought: true); act(A.thinking, for: 3) { [weak self] in
+                    self?.act(A.idea, for: 1.5) }
+        case 4: stepOutside()
+        case 5: say(pick(Lines.laptop)); once(A.laptopOpen) { [weak self] in
+                    self?.act(A.laptop, for: Double.random(in: 6...10)) { [weak self] in
+                        self?.once(A.laptopClose) { [weak self] in self?.goIdle() } } }
+        case 6: say(pick(["Yes!", "Let's go!", "Yalla!"]), for: 1.6); hopUntil = Date().addingTimeInterval(0.7)
+                once(A.celebrate) { [weak self] in self?.goIdle() }
+        case 7: say(pick(Lines.angry), for: 3); act(A.angry, for: 3.5)
+        case 8: say(Lines.greeting()); act(A.wave, for: 1.6)
+        default: say(statusLine()); act(A.talk, for: 3)
+        }
+    }
+
+    func timeLine() -> String {
+        let f = DateFormatter(); f.dateFormat = "HH:mm"
+        return "It's \(f.string(from: Date())). Just saying."
+    }
+
+    func statusLine() -> String {
+        guard let app = NSApp.delegate as? AppDelegate else { return timeLine() }
+        if app.focusEnd != nil { return "Focus is on. Eyes on the page." }
+        return app.planGiven ? "You gave me today's plan. Stick to it." : "No plan for today yet. Click me."
+    }
+
+    /// Runs out of the card, has a look around, and runs back in.
+    func stepOutside() {
+        let screen = window?.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        let originX = window?.frame.minX ?? 0
+        let leftOK = originX + card.minX - 100 > screen.minX + 20
+        let rightOK = originX + card.maxX + 100 < screen.maxX - 20
+        guard leftOK || rightOK else { go(to: card.midX); return }
+        let goLeft = leftOK && (!rightOK || Bool.random())
+        let out = goLeft ? card.minX - 95 : card.maxX + 95
+        say(pick(["Be right back.", "I'm going out.", "One sec."]), for: 1.6)
+        go(to: out, fast: true) { [weak self] in
+            guard let self else { return }
+            self.say(pick(Self.outside))
+            self.act(A.talk, for: 2.6) { [weak self] in
+                guard let self else { return }
+                self.go(to: CGFloat.random(in: self.card.minX + 60 ... self.card.maxX - 60), fast: true) { [weak self] in
+                    self?.say(pick(Self.backIn)); self?.act(A.wave, for: 1.5)
+                }
+            }
+        }
+    }
+
+    /// The card's rectangle on the screen (he comes home when he is dropped on it).
+    var cardOnScreen: CGRect? {
+        guard let w = window, w.isVisible else { return nil }
+        return card.offsetBy(dx: w.frame.minX, dy: w.frame.minY)
+    }
+
+    // MARK: tick
+
+    func tick() {
+        let now = Date()
+        let dt = min(0.1, now.timeIntervalSince(last)); last = now
+        guard window?.isVisible == true else { return }
+        advance(dt)
+        let onDock = pet.window?.isVisible == true
+
+        // He is in one place at a time: asleep here while he is on the Dock.
+        if onDock, mode != .away {
+            mode = .away; leaving = false; text = nil; arrive = nil; actDone = nil; onDone = nil
+            if x > card.minX, x < card.maxX { poofAt = Date() }
+            UserDefaults.standard.set(false, forKey: "inWidget")
+        }
+        if !onDock, mode == .away, !pet.vanishing {
+            x = card.midX; poofAt = Date()
+            goIdle(after: 2); say(pick(Self.woke)); act(A.wave, for: 1.6)
+            UserDefaults.standard.set(true, forKey: "inWidget")
+        }
+
+        // Anything the app wants him to say while he is in here comes out here; questions and long answers bring him out.
+        if !onDock, mode != .away, !leaving {
+            if pet.question != nil || (pet.bubbleText ?? "").count > 80 { pet.emerge() }
+            else if let t = pet.bubbleText, now < pet.bubbleUntil {
+                if t != lastPetText {
+                    lastPetText = t
+                    let isThought = pet.bubbleStyle == .thought
+                    say(t, for: max(3, min(8, pet.bubbleUntil.timeIntervalSince(now))), thought: isThought)
+                    if mode == .idle || mode == .moving { act(isThought ? A.thinking : A.talk, for: 3) }
+                }
+            } else { lastPetText = nil; pet.bubbleText = nil }
+        }
+
+        visitTick(now)
+        if mode == .away { nextVisit = now.addingTimeInterval(Double.random(in: 240...360)) }
+        else if now > nextVisit, mode == .idle { nextVisit = now.addingTimeInterval(Double.random(in: 240...360)); visit() }
+        switch mode {
+        case .moving:
+            let step = (fast ? 150 : 46) * CGFloat(dt), dx = targetX - x
+            if abs(dx) <= step { x = targetX; let a = arrive; arrive = nil; if let a { a() } else { goIdle() } }
+            else { x += dx > 0 ? step : -step }
+        case .acting:
+            if now > actUntil { let d = actDone; actDone = nil; actUntil = .distantFuture; if let d { d() } else { goIdle() } }
+        case .idle:
+            let m = NSEvent.mouseLocation
+            if let w = window, card.offsetBy(dx: w.frame.minX, dy: w.frame.minY).contains(m), now.timeIntervalSince(lastHover) > 20 {
+                lastHover = now
+                say(pick(Self.hover)); act(A.wave, for: 1.6)
+            } else if now > next { choose() }
+        case .away: break
+        }
+        if text != nil, now > textUntil { text = nil }
+        needsDisplay = true
+    }
+
+    // MARK: drawing
+
+    func sky() -> (NSColor, NSColor, Bool) {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 5..<9: return (NSColor(red: 0.99, green: 0.76, blue: 0.55, alpha: 1), NSColor(red: 0.55, green: 0.75, blue: 0.95, alpha: 1), false)
+        case 9..<17: return (NSColor(red: 0.62, green: 0.84, blue: 0.98, alpha: 1), NSColor(red: 0.27, green: 0.58, blue: 0.93, alpha: 1), false)
+        case 17..<20: return (NSColor(red: 0.99, green: 0.62, blue: 0.38, alpha: 1), NSColor(red: 0.42, green: 0.3, blue: 0.6, alpha: 1), false)
+        default: return (NSColor(red: 0.1, green: 0.12, blue: 0.28, alpha: 1), NSColor(red: 0.2, green: 0.2, blue: 0.42, alpha: 1), true)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let now = Date(), t = now.timeIntervalSinceReferenceDate
+        let (low, high, night) = sky()
+
+        // the card
+        let shape = NSBezierPath(roundedRect: card, xRadius: 22, yRadius: 22)
+        ctx.saveGState()
+        let shadow = NSShadow(); shadow.shadowColor = NSColor.black.withAlphaComponent(0.35); shadow.shadowBlurRadius = 10
+        shadow.shadowOffset = NSSize(width: 0, height: -3); shadow.set()
+        low.setFill(); shape.fill()
+        ctx.restoreGState()
+        ctx.saveGState()
+        shape.addClip()
+        NSGradient(starting: low, ending: high)?.draw(in: card, angle: 90)
+        if night {
+            NSColor.white.setFill()
+            for i in 0..<16 {
+                let sx = card.minX + CGFloat((i * 73 + 29) % 300) + 10, sy = card.minY + 70 + CGFloat((i * 41 + 13) % 95)
+                let tw = 0.45 + 0.55 * abs(sin(t * 1.3 + Double(i)))
+                ctx.setAlpha(CGFloat(tw)); ctx.fill(CGRect(x: sx, y: sy, width: 2, height: 2))
+            }
+            ctx.setAlpha(1)
+            NSColor(red: 0.98, green: 0.95, blue: 0.8, alpha: 1).setFill()
+            ctx.fillEllipse(in: CGRect(x: card.maxX - 58, y: card.maxY - 74, width: 26, height: 26))
+            high.setFill(); ctx.fillEllipse(in: CGRect(x: card.maxX - 50, y: card.maxY - 68, width: 24, height: 24))
+        } else {
+            NSColor(red: 1, green: 0.9, blue: 0.45, alpha: 1).setFill()
+            ctx.fillEllipse(in: CGRect(x: card.maxX - 60, y: card.maxY - 76, width: 28, height: 28))
+            NSColor.white.withAlphaComponent(0.85).setFill()
+            for (i, base) in [(0, CGFloat(40)), (1, CGFloat(190))] {                     // drifting clouds
+                let cx = card.minX + (base + CGFloat(t * (6 + Double(i) * 3))).truncatingRemainder(dividingBy: 380) - 40
+                let cy = card.maxY - 78 - CGFloat(i) * 20
+                for r in [CGRect(x: 0, y: 0, width: 34, height: 9), CGRect(x: 6, y: 6, width: 20, height: 8)] {
+                    ctx.fill(r.offsetBy(dx: cx, dy: cy))
+                }
+            }
+        }
+        // the ground
+        (night ? NSColor(red: 0.13, green: 0.22, blue: 0.2, alpha: 1) : NSColor(red: 0.36, green: 0.66, blue: 0.36, alpha: 1)).setFill()
+        ctx.fill(CGRect(x: card.minX, y: card.minY, width: card.width, height: floorY - card.minY + 4))
+        (night ? NSColor(red: 0.2, green: 0.33, blue: 0.28, alpha: 1) : NSColor(red: 0.5, green: 0.8, blue: 0.45, alpha: 1)).setFill()
+        ctx.fill(CGRect(x: card.minX, y: floorY + 1, width: card.width, height: 3))
+        ctx.restoreGState()
+        NSColor.black.setStroke()
+        let edge = NSBezierPath(roundedRect: card.insetBy(dx: 1, dy: 1), xRadius: 21, yRadius: 21); edge.lineWidth = 2; edge.stroke()
+
+        // header: time, date, state
+        let tf = DateFormatter(); tf.dateFormat = "HH:mm"
+        let df = DateFormatter(); df.dateFormat = "EEE d MMM"
+        let ink = NSShadow(); ink.shadowColor = NSColor.black.withAlphaComponent(0.55); ink.shadowOffset = NSSize(width: 1, height: -1)
+        let big: [NSAttributedString.Key: Any] = [.font: NSFont(name: "Menlo-Bold", size: 17) ?? .boldSystemFont(ofSize: 17),
+                                                  .foregroundColor: NSColor.white, .shadow: ink]
+        let small: [NSAttributedString.Key: Any] = [.font: NSFont(name: "Menlo-Bold", size: 10) ?? .boldSystemFont(ofSize: 10),
+                                                    .foregroundColor: NSColor.white, .shadow: ink]
+        let time = tf.string(from: now) as NSString
+        time.draw(at: CGPoint(x: card.minX + 16, y: card.maxY - 31), withAttributes: big)
+        (df.string(from: now) as NSString).draw(at: CGPoint(x: card.minX + 22 + time.size(withAttributes: big).width, y: card.maxY - 27), withAttributes: small)
+        let label = mode == .away ? "out · drop him here" : pet.timerText.map { "FOCUS " + $0 } ?? ""
+        if !label.isEmpty {
+            let ls = (label as NSString).size(withAttributes: small)
+            let r = CGRect(x: card.maxX - ls.width - 26, y: card.maxY - 30, width: ls.width + 12, height: ls.height + 5)
+            NSColor.black.withAlphaComponent(0.55).setFill(); NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5).fill()
+            (label as NSString).draw(at: CGPoint(x: r.minX + 6, y: r.minY + 3), withAttributes: small)
+        }
+
+        // him
+        let poof = now.timeIntervalSince(poofAt)
+        if mode == .away { if poof < 0.5 { drawPoof(ctx, poof) }; return }
+        guard let sheet = pet.sheets[anim.sheet], let img = sheet.frame(currentFrame) else { return }
+        let s = body / sheet.bodyH
+        let w = CGFloat(sheet.frameW) * s, h = CGFloat(sheet.frameH) * s
+        let hop = now < hopUntil ? abs(sin(CGFloat(t) * 9)) * 12 : 0
+        let rect = CGRect(x: x - w / 2, y: floorY + hop - (CGFloat(sheet.frameH) - sheet.baseline) * s, width: w, height: h)
+        NSColor.black.withAlphaComponent(0.22).setFill()
+        ctx.fillEllipse(in: CGRect(x: x - 17, y: floorY - 4, width: 34, height: 7))
+        ctx.interpolationQuality = .high
+        ctx.saveGState()
+        if facingLeft { ctx.translateBy(x: x * 2, y: 0); ctx.scaleBy(x: -1, y: 1) }
+        ctx.draw(img, in: rect)
+        ctx.restoreGState()
+
+        if poof < 0.5 { drawPoof(ctx, poof) }
+        drawBubble(now: now)
+    }
+
+    func drawPoof(_ ctx: CGContext, _ poof: TimeInterval) {
+        let p = CGFloat(poof / 0.5)
+        for i in 0..<7 {
+            let a = CGFloat(i) / 7 * 2 * .pi, d = body * (0.12 + 0.42 * p), r = body * (0.3 - 0.2 * p)
+            ctx.setFillColor(NSColor.white.withAlphaComponent(1 - p * 0.7).cgColor)
+            ctx.fillEllipse(in: CGRect(x: x + cos(a) * d - r, y: floorY + body * 0.5 + sin(a) * d - r, width: r * 2, height: r * 2))
+        }
+    }
+
+    func drawBubble(now: Date) {
+        guard let text else { return }
+        let font = NSFont(name: "Menlo", size: 10.5) ?? .monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+        let maxW: CGFloat = 190
+        let ts = (text as NSString).boundingRect(with: CGSize(width: maxW, height: 80), options: [.usesLineFragmentOrigin], attributes: attrs).size
+        let bw = max(30, ts.width + 18), bh = ts.height + 12
+        let low = anim.sheet == "laptop" || anim.sheet == "sleep"
+        let by = floorY + body * (low ? 0.9 : 1.1) + 12
+        let bx = min(bounds.maxX - bw - 6, max(6, x - 14))
+        let r = CGRect(x: bx, y: by, width: bw, height: bh)
+        if thought {
+            let p = NSBezierPath(roundedRect: r, xRadius: 11, yRadius: 11)
+            NSColor.white.setFill(); p.fill(); NSColor.black.setStroke(); p.lineWidth = 2; p.stroke()
+            for (i, rad) in [4.0, 2.6].enumerated() {
+                let c = NSBezierPath(ovalIn: CGRect(x: x + 2 - CGFloat(i) * 5, y: by - 10 - CGFloat(i) * 7, width: rad * 2, height: rad * 2))
+                NSColor.white.setFill(); c.fill(); c.lineWidth = 2; c.stroke()
+            }
+        } else {
+            NSColor.black.setFill(); r.offsetBy(dx: 3, dy: -3).fill()
+            NSColor.white.setFill(); r.fill()
+            NSColor.black.setStroke()
+            let b = NSBezierPath(rect: r.insetBy(dx: 1, dy: 1)); b.lineWidth = 2; b.stroke()
+            let tx = min(r.maxX - 22, max(r.minX + 5, x - 4))
+            let tail = NSBezierPath()
+            tail.move(to: CGPoint(x: tx, y: by + 1)); tail.line(to: CGPoint(x: tx + 4, y: by - 8)); tail.line(to: CGPoint(x: tx + 14, y: by + 1)); tail.close()
+            NSColor.white.setFill(); tail.fill()
+            let e = NSBezierPath(); e.lineWidth = 2
+            e.move(to: CGPoint(x: tx, y: by + 1)); e.line(to: CGPoint(x: tx + 4, y: by - 8)); e.line(to: CGPoint(x: tx + 14, y: by + 1)); e.stroke()
+        }
+        (text as NSString).draw(with: CGRect(x: bx + 9, y: by + 6, width: maxW, height: ts.height), options: [.usesLineFragmentOrigin], attributes: attrs)
+    }
+
+    // MARK: mouse
+
+    override func mouseDown(with event: NSEvent) {
+        dragFrom = NSEvent.mouseLocation; winFrom = window?.frame.origin ?? .zero; dragged = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let from = dragFrom else { return }
+        let m = NSEvent.mouseLocation
+        if !dragged, hypot(m.x - from.x, m.y - from.y) > 4 { dragged = true }
+        if dragged { window?.setFrameOrigin(NSPoint(x: winFrom.x + m.x - from.x, y: winFrom.y + m.y - from.y)) }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { dragFrom = nil; dragged = false }
+        guard dragFrom != nil else { return }
+        if dragged {
+            if let o = window?.frame.origin { UserDefaults.standard.set([Double(o.x), Double(o.y)], forKey: "widgetOrigin") }
+            return
+        }
+        press()
+    }
+
+    /// Uninvited: he runs out in the black hoodie, complains for a moment, and goes back in.
+    func visit() {
+        guard mode == .idle, !leaving, let app = NSApp.delegate as? AppDelegate, app.focusEnd == nil, !app.recorder.running, app.input == nil else {
+            nextVisit = Date().addingTimeInterval(60); return
+        }
+        leaving = true
+        go(to: x < card.midX ? card.minX - 40 : card.maxX + 40, fast: true) { [weak self] in
+            guard let self else { return }
+            self.poofAt = Date(); self.mode = .away; self.leaving = false; self.text = nil
+            let pet = self.pet
+            pet.outfit = .hoodie; pet.sadUntil = Date().addingTimeInterval(120)
+            pet.goIdle(think: 60)
+            pet.touched = false
+            pet.followYou(near: true)
+            pet.window?.orderFrontRegardless(); pet.poofAt = Date()
+            pet.say(pick(Self.visit), for: 7)
+            self.visitEnd = Date().addingTimeInterval(8); self.visitBye = false
+        }
+    }
+
+    func visitTick(_ now: Date) {
+        guard let end = visitEnd else { return }
+        if pet.window?.isVisible != true { visitEnd = nil; pet.outfit = .jacket; pet.sadUntil = .distantPast; return }   // already sent home
+        if pet.touched {                                               // you clicked him: he answers, then still goes back in
+            pet.touched = false; visitBye = false
+            visitEnd = now.addingTimeInterval(6); return
+        }
+        if pet.question != nil || pet.dragging || pet.state == .held { visitEnd = max(end, now.addingTimeInterval(3)); return }
+        if now > end, !visitBye { visitBye = true; pet.say(pick(Self.visitBye), for: 2.5) }
+        if now > end.addingTimeInterval(2.5) {
+            visitEnd = nil
+            pet.outfit = .jacket; pet.sadUntil = .distantPast; pet.goIdle(think: 5)
+            pet.disappear()
+        }
+    }
+
+    /// A click: he runs out of the card and turns up on the Dock. Drag him back onto the card to bring him home.
+    func press() {
+        guard mode != .away, !leaving else { return }
+        leaving = true; actDone = nil; onDone = nil
+        say("Coming!", for: 1.2)
+        go(to: x < card.midX ? card.minX - 40 : card.maxX + 40, fast: true) { [weak self] in
+            guard let self else { return }
+            self.poofAt = Date(); self.mode = .away; self.leaving = false; self.text = nil
+            self.pet.comeBack()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        NSMenu.popUpContextMenu((NSApp.delegate as! AppDelegate).buildMenu(), with: event, for: self)
+    }
+}
+
+// MARK: app
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for item in buildMenu().items { item.menu?.removeItem(item); menu.addItem(item) }
+    }
+
+    var window: NSPanel!
+    var pet: PetView!
+    var widgetWindow: NSPanel!
+    var widget: WidgetView!
+    var status: NSStatusItem!
+    var timer: Timer?
+    var activity: NSObjectProtocol?
+    var typed = ""
+    var input: InputPanel?
+    var hoverKey: EventHotKeyRef?
+    var instinctKey: EventHotKeyRef?
+    var recordKey: EventHotKeyRef?
+    let instinct = Instinct()
+    let recorder = Recorder()
+    var speakingUntil = Date.distantPast
+    var pendingAudio: [(path: String, tries: Int, quiet: Bool)] = []
+    var player: Process?
+    // His voice comes from Instinct: each line is requested once as a voice message, saved, and replayed from then on.
+    struct VoiceJob { let text: String; let key: String; let play: Bool; var sentAt: Date? }
+    var voiceJobs: [VoiceJob] = []
+    var voiceFiles: [(row: Int64, key: String, play: Bool, asked: Date, tries: Int)] = []
+    var pendingRows: [(row: Int64, tries: Int)] = []       // voice messages from Instinct that are still arriving
+    var lastVoiceSend = Date.distantPast
+    var quietPlay = false
+    // Offline, or no answer from Instinct: he carries on with his own routine.
+    let pathMonitor = NWPathMonitor()
+    var online = true
+    var outbox: [String] = []                 // his words, passed on when the connection is back
+    var replyFallback: (() -> Void)?
+    var fallbackAt = Date.distantFuture
+    var lastTimeout = Date.distantPast
+    let voiceDir: URL = {
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("DockPet/voices")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }()
+    var voiceReply = false                    // asked by voice: he answers out loud
+    var replyModeUntil = Date.distantPast     // replies in this window follow voiceReply; anything later is a reminder, read aloud
+    var instinctReady = false                 // the Messages database is readable and being watched
+    var recordingPlan = false
+    var recordingMeet = false
+    var listenKey: EventHotKeyRef?
+    var lastHeardAt = Date()                  // he stops listening by himself after a short silence
+    var awaitingCheck = false                 // the next reply is a schedule reminder: ask "did you do it?" after it
+    var askedPlanAt = Date.distantPast
+    var nextScheduleCheck = Date.distantFuture
+    var today: String { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: Date()) }
+    var planGiven: Bool { UserDefaults.standard.string(forKey: "planDay") == today }
+    var reminders: Bool { UserDefaults.standard.object(forKey: "scheduleReminders") as? Bool ?? true }
+    let focusSettings = FocusSettings()
+    var focusKey: EventHotKeyRef?
+    var focusEnd: Date?
+    var focusStrikes = 0
+    var lastHidden = "", lastHiddenAt = Date.distantPast
+    var muted: Bool { UserDefaults.standard.bool(forKey: "muted") }       // text only: no voice in or out
+    var nextCheer = Date.distantFuture
+    var nextCheckIn = Date().addingTimeInterval(Double.random(in: 480...900))
+    var checkIns: Bool { UserDefaults.standard.object(forKey: "checkIns") as? Bool ?? true }
+    var meetKey: EventHotKeyRef?
+    var monitor: Any?
+    var optionMonitor: Any?
+    var askedForTrust = false
+    var ticks = 0
+    let claudeID = "com.anthropic.claudefordesktop"
+
+    var phoneLink: NWListener?
+
+    /// Tells the DockPet app on the phone whether a focus session is running, so its Lock Screen timer can follow.
+    func startPhoneLink() {
+        guard let l = try? NWListener(using: .tcp) else { return }
+        l.service = NWListener.Service(name: "DockPet", type: "_dockpet._tcp")
+        l.newConnectionHandler = { [weak self] c in
+            c.start(queue: .main)
+            var d: [String: Any] = ["focusing": false, "name": Lines.name]
+            if let self, let end = self.focusEnd {
+                d["focusing"] = true; d["end"] = end.timeIntervalSince1970
+                d["start"] = end.timeIntervalSince1970 - Double(FocusSettings.minutesValue) * 60
+            }
+            let data = (try? JSONSerialization.data(withJSONObject: d)) ?? Data()
+            c.send(content: data, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in c.cancel() })
+        }
+        l.start(queue: .main); phoneLink = l
+    }
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        startPhoneLink()
+        // Without this macOS naps the app when you are not touching it, and he stands frozen.
+        activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep], reason: "The pet keeps moving")
+
+        let size = NSSize(width: 440, height: 250)
+        window = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel],
+                         backing: .buffered, defer: false)
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.level = .statusBar
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        window.hidesOnDeactivate = false
+        pet = PetView(frame: NSRect(origin: .zero, size: size))
+        window.contentView = pet
+        if let vf = NSScreen.main?.visibleFrame { pet.petX = vf.midX + 120 }
+        let testing = ProcessInfo.processInfo.environment["DOCKPET_SNAPSHOT"] != nil
+        let inWidget = !testing && (UserDefaults.standard.object(forKey: "inWidget") as? Bool ?? true)
+        if !inWidget { window.orderFrontRegardless() }
+
+        widget = WidgetView(pet: pet)
+        widgetWindow = NSPanel(contentRect: widget.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        widgetWindow.isOpaque = false
+        widgetWindow.backgroundColor = .clear
+        widgetWindow.hasShadow = false
+        widgetWindow.hidesOnDeactivate = false
+        widgetWindow.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        widgetWindow.contentView = widget
+        if let o = UserDefaults.standard.array(forKey: "widgetOrigin") as? [Double], o.count == 2,
+           NSScreen.screens.contains(where: { $0.frame.intersects(CGRect(x: o[0] + 150, y: o[1], width: 320, height: 200)) }) {
+            widgetWindow.setFrameOrigin(NSPoint(x: o[0], y: o[1]))
+        } else if let vf = NSScreen.main?.visibleFrame {
+            widgetWindow.setFrameOrigin(NSPoint(x: vf.maxX - 620, y: vf.maxY - 230))
+        }
+        applyWidgetSettings()
+        if inWidget { widget.say(Lines.greeting()); widget.act(A.wave, for: 1.8) } else { widget.mode = .away }
+
+        status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        status.button?.title = "🧍"
+        let sm = NSMenu(); sm.delegate = self; status.menu = sm
+
+        pet.goIdle(think: 3)
+        if !inWidget { pet.waveSay(Lines.greeting()) }
+        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.tick() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+
+        if let dir = ProcessInfo.processInfo.environment["DOCKPET_SNAPSHOT"] { selfTest(dir); return }
+
+        // Open at login, turned on once; the menu item can turn it off again.
+        if !UserDefaults.standard.bool(forKey: "loginSet") {
+            UserDefaults.standard.set(true, forKey: "loginSet")
+            do { try SMAppService.mainApp.register() } catch { log("login item: could not register: " + error.localizedDescription) }
+        }
+        log("login item: " + (SMAppService.mainApp.status == .enabled ? "on" : "off (status \(SMAppService.mainApp.status.rawValue))"))
+
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                let was = self.online
+                self.online = path.status == .satisfied
+                if was != self.online { self.log(self.online ? "network: online" : "network: offline") }
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue.global(qos: .utility))
+
+        let wc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            wc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.screenSlept = true }
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            wc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.screenSlept = false }
+        }
+        let dc = DistributedNotificationCenter.default()
+        dc.addObserver(forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in self?.screenLocked = true }
+        dc.addObserver(forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { [weak self] _ in self?.screenLocked = false }
+
+        // "When I first open the laptop": on launch and every time the Mac wakes.
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self?.maybeAskPlan() }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 7) { [weak self] in self?.maybeAskPlan() }
+
+        // Shortcuts. Option+L works anywhere; Option+W only while the mouse is on him (see tick).
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), hotKeyHandler, 1, &spec, nil, nil)
+        RegisterEventHotKey(UInt32(kVK_ANSI_L), UInt32(optionKey), EventHotKeyID(signature: 0x44504554, id: 1), GetApplicationEventTarget(), 0, &meetKey)
+        RegisterEventHotKey(UInt32(kVK_ANSI_H), UInt32(optionKey), EventHotKeyID(signature: 0x44504554, id: 6), GetApplicationEventTarget(), 0, &listenKey)
+
+        // Typed words (stop, continue, disappear, comeback). macOS only delivers other apps' keys to an app
+        // with Accessibility permission. Only the last few letters are kept, in memory.
+        if !AXIsProcessTrusted() {
+            AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+            askedForTrust = true
+            pet.say("Allow DockPet in Accessibility so I can hear stop and disappear.", for: 9)
+        }
+        checkTrust()
+    }
+
+    /// The key monitor only delivers keys if it is added after the permission is granted, so this is polled.
+    func checkTrust() {
+        let trusted = AXIsProcessTrusted()
+        if trusted, monitor == nil {
+            monitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in self?.key(e) }
+            optionMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
+                // A press of either Option key arms the words for 10 seconds.
+                if (e.keyCode == 58 || e.keyCode == 61), e.modifierFlags.contains(.option) { self?.arm() }
+            }
+            log("keyboard words: on")
+            if askedForTrust { pet.say("I can hear you now. Press Option, then type stop, continue, disappear or comeback.", for: 8) }
+        } else if !trusted, let m = monitor {
+            NSEvent.removeMonitor(m); monitor = nil
+            if let o = optionMonitor { NSEvent.removeMonitor(o); optionMonitor = nil }
+            log("keyboard words: off (no Accessibility permission)")
+        } else if !trusted, ticks == 0 { log("keyboard words: off (no Accessibility permission)") }
+    }
+
+    func log(_ line: String) {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/DockPet.log")
+        let text = ISO8601DateFormatter().string(from: Date()) + " " + line + "\n"
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(text.data(using: .utf8)!); try? h.close() }
+        else { try? text.write(to: url, atomically: true, encoding: .utf8) }
+    }
+
+    /// True while the lid is closed, the display sleeps or the screen is locked: nobody is there to talk to.
+    var screenOff: Bool { screenSlept || screenLocked || CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+    var screenSlept = false, screenLocked = false, wasOff = false
+
+    func tick() {
+        if screenOff {                          // lid closed or screen off: no check-ins, no messages, nothing
+            if !wasOff { wasOff = true; log("screen: off, pausing") }
+            return
+        }
+        if wasOff {
+            wasOff = false
+            log("screen: on, resuming")
+            let soon = Date().addingTimeInterval(180)
+            if nextCheckIn < soon { nextCheckIn = soon }
+            if nextScheduleCheck < soon.addingTimeInterval(420) { nextScheduleCheck = soon.addingTimeInterval(420) }
+            if widget.nextVisit < soon { widget.nextVisit = soon }
+            nextCheer = max(nextCheer, Date().addingTimeInterval(60))
+        }
+        pet.tick()
+        widget.tick()
+        ticks += 1
+        if ticks % 45 == 0, ProcessInfo.processInfo.environment["DOCKPET_SNAPSHOT"] == nil { checkTrust() }
+        let over = window.isVisible && pet.mouseOver && input == nil
+        func setKey(_ ref: inout EventHotKeyRef?, _ code: Int, _ id: UInt32, on: Bool) {
+            if on, ref == nil {
+                RegisterEventHotKey(UInt32(code), UInt32(optionKey), EventHotKeyID(signature: 0x44504554, id: id), GetApplicationEventTarget(), 0, &ref)
+            } else if !on, let k = ref { UnregisterEventHotKey(k); ref = nil }
+        }
+        setKey(&hoverKey, kVK_ANSI_W, 2, on: over)
+        setKey(&instinctKey, kVK_ANSI_I, 3, on: over)
+        setKey(&recordKey, kVK_ANSI_R, 4, on: over || recorder.running)
+        setKey(&focusKey, kVK_ANSI_F, 5, on: over || focusEnd != nil)
+        if pet.crazy, Date() > nextShout {                                    // the tantrum: a new shout every moment
+            nextShout = Date().addingTimeInterval(1.8)                         // long enough to read each one
+            pet.say(pick(AppDelegate.shouts.filter { $0 != pet.bubbleText }), for: 2.0)   // never the same shout twice in a row
+        }
+        if ticks % 30 == 0 { focusTick(); checkInTick() }
+        if recorder.running, !recorder.text.isEmpty, Date().timeIntervalSince(lastHeardAt) > 2.2 { talkToInstinct() }   // you stopped talking
+        if ticks % 40 == 0 {
+            if instinctReady { pollInstinct() }
+            else if ticks % 400 == 0 || ticks == 40, let newest = instinct.newestRow() {       // start watching from "now"
+                instinct.lastRow = newest; instinctReady = true
+                log("instinct: watching from row \(newest)")
+                if !UserDefaults.standard.bool(forKey: "briefed2") { brief() }
+                if ProcessInfo.processInfo.environment["DOCKPET_TEST_CHECKIN"] != nil {       // debug: one check-in right after start
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.checkIn() }
+                }
+                if !UserDefaults.standard.bool(forKey: "style1") { sendStyle() }
+            }
+        }
+        if ticks % 300 == 0 { scheduleTick() }
+    }
+
+    func arm() {
+        typed = ""
+        pet.armedUntil = Date().addingTimeInterval(10)
+        if pet.window?.isVisible == true, pet.question == nil, input == nil { pet.say("Listening...", for: 10) }
+    }
+
+    func key(_ e: NSEvent) {
+        guard Date() < pet.armedUntil else { typed = ""; return }
+        guard !e.modifierFlags.contains(.command), !e.modifierFlags.contains(.control),
+              let c = e.charactersIgnoringModifiers?.lowercased(), c.count == 1, let ch = c.first else { return }
+        if ch == " " { return }
+        guard ch.isLetter else { typed = ""; return }
+        typed = String((typed + c).suffix(12))
+        let words: [(String, () -> Void)] = [("stop", { self.pet.stop() }), ("continue", { self.pet.resume() }),
+                                             ("disappear", { self.pet.disappear() }), ("comeback", { self.pet.comeBack() }),
+                                             ("unfocus", { self.stopFocus(finished: false) }), ("focus", { self.startFocus() }),
+                                             ("unmute", { if self.muted { self.toggleMute() } }), ("mute", { if !self.muted { self.toggleMute() } })]
+        for (word, action) in words where typed.hasSuffix(word) { typed = ""; pet.armedUntil = .distantPast; log("heard: " + word); action(); return }
+    }
+
+    func hotKey(_ id: Int) {
+        log("shortcut \(id)")
+        switch id {
+        case 1: meet()
+        case 2: messageClaude()
+        case 3: messageInstinct()
+        case 4: talkToInstinct()
+        case 5: toggleFocus()
+        case 6: pet.comeBack(); talkToInstinct()                        // Option+H anywhere: listen right now (again to finish early)
+        default: break
+        }
+    }
+
+    func openPanel(_ title: String, width: CGFloat, done: @escaping (String?) -> Void) {
+        guard input == nil else { return }
+        pet.waiting = true
+        let vf = pet.screenFrame
+        let origin = NSPoint(x: min(vf.maxX - width - 10, max(vf.minX + 10, pet.petX - width / 2)),
+                             y: min(vf.maxY - 80, vf.minY + pet.petY + pet.bodyPt + 62))
+        let p = InputPanel(title: title, width: width, at: origin)
+        input = p
+        p.show { [weak self] text in
+            self?.input = nil
+            self?.pet.waiting = false
+            done(text)
+        }
+    }
+
+    /// Option+L: he asks out loud who is sitting next to you, you answer by typing or speaking, and Instinct takes it from there.
+    @objc func meet() {
+        pet.comeBack()
+        if pet.state == .asleep { pet.wake(pick(Lines.woken)); return }
+        guard pet.state != .held, input == nil, !recorder.running else { return }
+        let q = "مين ده اللي قاعد جمبك؟"
+        pet.putAway { [weak self] in
+            guard let self else { return }
+            self.pet.wear(.jacket); self.pet.goIdle(think: 60)
+            self.sayAloud(q)
+            self.pet.ask(Question(text: q, yesLabel: "TYPE", noLabel: "SPEAK",
+                yes: { [weak self] _ in
+                    self?.pet.say(q, for: 120)
+                    self?.openPanel("WHO IS IT?", width: 320) { [weak self] text in
+                        guard let text else { self?.pet.say("Fine. Keep your secrets."); self?.pet.goIdle(); return }
+                        self?.meetAnswer(text)
+                    }
+                },
+                no: { [weak self] _ in self?.recordingMeet = true; self?.talkToInstinct() }))
+            self.pet.bubbleUntil = Date().addingTimeInterval(60)
+        }
+    }
+
+    func meetAnswer(_ answer: String) {
+        let local: () -> Void = { [weak self] in                       // offline, or no answer: he greets them himself
+            guard let self else { return }
+            self.pet.goIdle(); self.pet.hop("Hey \(answer)! How are you?")
+            self.pet.bubbleUntil = Date().addingTimeInterval(5)
+        }
+        if event("I asked \(Lines.name) who is sitting next to him. He says: \"\(answer)\". Say hi to that person like a friend would and ask how they are. Short.") {
+            pet.putAway { [weak self] in self?.pet.ponder() }
+            replyFallback = local; fallbackAt = Date().addingTimeInterval(75)
+        } else { local() }
+    }
+
+    /// Option+W with the mouse on him: a message box whose text is pasted into the Claude desktop app and sent.
+    @objc func messageClaude() {
+        guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeID) != nil else { pet.say("I can't find the Claude app."); return }
+        pet.say("What should I tell Claude?", for: 120)
+        openPanel("MESSAGE TO CLAUDE", width: 420) { [weak self] text in
+            guard let self else { return }
+            guard let text else { self.pet.say("Never mind then."); return }
+            guard AXIsProcessTrusted() else {
+                AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+                self.pet.say("Allow me in Accessibility first, then try again.", for: 6)
+                return
+            }
+            self.send(text)
+        }
+    }
+
+    // MARK: check-ins ("what are you doing right now?")
+
+    func checkInTick() {
+        guard checkIns, Date() > nextCheckIn, !screenOff, input == nil, !recorder.running, player == nil,
+              pet.question == nil, pet.state == .idle || pet.state == .walking else { return }
+        nextCheckIn = Date().addingTimeInterval(Double.random(in: 900...1800))        // every 15 to 30 minutes
+        checkIn()
+    }
+
+    /// Sends Instinct a note about what just happened; whatever it answers comes out through him.
+    @discardableResult func event(_ what: String, voice: Bool = true) -> Bool {
+        guard instinctReady, online, !screenOff else { return false }
+        voiceJobs.removeAll()
+        if let err = instinct.send("[Middleman] " + what + (voice && !muted ? " (Reply with a voice message.)" : " (Reply as text.)")) { log("event: send failed: " + err); return false }
+        voiceReply = voice; replyModeUntil = Date().addingTimeInterval(180)
+        log("event: sent")
+        return true
+    }
+
+    @objc func checkIn() {
+        let f = DateFormatter(); f.dateFormat = "HH:mm"
+        let extra = focusEnd != nil ? " He is in a focus session right now, so keep it to one encouraging line." : ""
+        if event("It's \(f.string(from: Date())). Check on \(Lines.name) now the way a friend would: what he's doing, how he is, or what's been happening lately. One or two short sentences.\(extra)") {
+            pet.wear(.jacket)
+            replyFallback = { [weak self] in self?.localCheckIn() }; fallbackAt = Date().addingTimeInterval(75)
+            return
+        }
+        localCheckIn()
+    }
+
+    /// His own check-in, used offline or when no answer comes back.
+    func localCheckIn() {
+        let arabic = Bool.random()
+        let q = arabic ? pick(["بتعمل إيه دلوقتي؟", "لسه شغال ولا سرحت؟"]) : pick(["What are you doing right now?", "Still on task, or did you drift?"])
+        pet.wear(.jacket)
+        if pet.state == .walking || pet.actUntil != nil { pet.goIdle() }
+        sayAloud(q)
+        pet.ask(Question(text: q, yesLabel: arabic ? "شغال" : "WORKING", noLabel: arabic ? "سرحت" : "DRIFTED",
+                         yes: { [weak self] p in
+                             let a = arabic ? "جدع. كمّل." : "Good. Keep going."
+                             p.say(a); self?.sayAloud(a); p.goIdle(think: 3) },
+                         no: { [weak self] p in
+                             let a = arabic ? "يلا ارجع لشغلك. أنا شايفك." : "Then close it and get back. I'm watching."
+                             p.say(a); self?.sayAloud(a); p.goIdle(think: 3) }))
+        log("check-in: asked by himself")
+    }
+
+    @objc func toggleCheckIns() {
+        UserDefaults.standard.set(!checkIns, forKey: "checkIns")
+        nextCheckIn = Date().addingTimeInterval(Double.random(in: 600...1200))
+        pet.say(checkIns ? "I'll check on you now and then." : "Okay, no more check-ins.")
+    }
+
+    // MARK: focus mode
+
+    static let alwaysAllowed = ["dockpet", "finder", "system settings", "loginwindow", "spotlight", "control center", "notification center",
+                                "dock", "securityagent", "screencaptureui", "universalaccessauthwarn", "coreservicesuiagent", "usernotificationcenter"]
+
+    @objc func toggleFocus() { if focusEnd == nil { startFocus() } else { stopFocus(finished: false) } }
+
+    func chromeHosts() -> [String] {
+        guard NSWorkspace.shared.runningApplications.contains(where: { $0.bundleIdentifier == "com.google.Chrome" }) else { return [] }
+        let src = """
+            tell application "Google Chrome"
+                set out to ""
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        set out to out & (URL of t) & linefeed
+                    end repeat
+                end repeat
+                return out
+            end tell
+            """
+        return (script(src) ?? "").split(separator: "\n").compactMap { AppDelegate.webHost(String($0)) }
+    }
+
+    /// The site of a web page. Nil for a new tab, Chrome's own pages and local files, which are never closed.
+    static func webHost(_ url: String) -> String? {
+        guard let u = URL(string: url), let scheme = u.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let h = u.host?.lowercased(), h != "localhost" else { return nil }
+        return h.hasPrefix("www.") ? String(h.dropFirst(4)) : h
+    }
+
+    func siteAllowed(_ host: String) -> Bool { FocusSettings.siteList.contains { host == $0 || host.hasSuffix("." + $0) } }
+
+    /// The id and address of the tab you are looking at in Chrome.
+    func chromeActiveTab() -> (id: String, url: String)? {
+        guard NSWorkspace.shared.runningApplications.contains(where: { $0.bundleIdentifier == "com.google.Chrome" }),
+              let out = script("tell application \"Google Chrome\" to if (count of windows) > 0 then return ((id of active tab of front window) as text) & linefeed & (URL of active tab of front window)")
+        else { return nil }
+        let parts = out.split(separator: "\n", maxSplits: 1).map(String.init)
+        return parts.count == 2 ? (parts[0], parts[1]) : nil
+    }
+
+    /// Every session starts with the window where you pick the minutes, apps and sites.
+    @objc func startFocus() {
+        guard focusEnd == nil else { return }
+        focusSettings.currentHost = chromeActiveTab().flatMap { AppDelegate.webHost($0.url) }     // the tab you are on stays
+        focusSettings.chromeHosts = { [weak self] in self?.chromeHosts() ?? [] }
+        focusSettings.onStart = { [weak self] in self?.beginFocus() }
+        focusSettings.show()
+    }
+
+    func beginFocus() {
+        guard focusEnd == nil else { return }
+        pet.comeBack()
+        let mins = FocusSettings.minutesValue
+        focusEnd = Date().addingTimeInterval(Double(mins) * 60)
+        focusStrikes = 0
+        nextCheer = Date().addingTimeInterval(Double.random(in: 150...300))
+        pet.focusing = true; pet.frozen = false
+        pet.wear(.jacket)
+        let line = "Focus mode. \(mins) minutes. Let's go."
+        pet.say(line, for: 4); sayAloud(line)
+        log("focus: started, \(mins) min, sites \(FocusSettings.siteList.count), apps \(FocusSettings.appList.count)")
+        focusTick()
+    }
+
+    @objc func stopFocus() { stopFocus(finished: false) }
+
+    func stopFocus(finished: Bool) {
+        guard focusEnd != nil else { return }
+        focusEnd = nil; pet.focusing = false; pet.timerText = nil
+        if mission { mission = false; pet.land() }
+        let line = finished ? "Session done! " + (focusStrikes == 0 ? "Not one distraction." : "I closed \(focusStrikes) distraction\(focusStrikes == 1 ? "" : "s").")
+                            : "Focus mode off."
+        pet.putAway { [weak self] in
+            guard let self else { return }
+            if finished { self.pet.goIdle(); self.pet.hop(line); self.pet.bubbleUntil = Date().addingTimeInterval(6) } else { self.pet.say(line) }
+            self.sayAloud(line)
+        }
+        if finished { event("\(Lines.name) just finished a \(FocusSettings.minutesValue)-minute focus session. I had to close \(focusStrikes) distraction\(focusStrikes == 1 ? "" : "s"). React in one short line.") }
+        log("focus: " + (finished ? "finished" : "stopped") + ", strikes \(focusStrikes)")
+    }
+
+    func script(_ src: String) -> String? {
+        var err: NSDictionary?
+        let out = NSAppleScript(source: src)?.executeAndReturnError(&err)
+        return err == nil ? out?.stringValue : nil
+    }
+
+    func strike(_ line: String) {
+        focusStrikes += 1
+        pet.putAway { [weak self] in
+            guard let self else { return }
+            if self.pet.state == .walking || self.pet.state == .idle || self.pet.actUntil != nil { self.pet.goIdle() }
+            self.pet.hop(line)
+        }
+        if focusStrikes % 2 == 1 { sayAloud(line) }
+    }
+
+    func focusTick() {
+        guard let end = focusEnd else { return }
+        let left = Int(end.timeIntervalSinceNow.rounded(.up))
+        if left <= 0 { stopFocus(finished: true); return }
+        pet.timerText = String(format: "%02d:%02d", left / 60, left % 60)
+
+        if Date() > nextCheer, pet.question == nil, input == nil {
+            nextCheer = Date().addingTimeInterval(Double.random(in: 180...360))
+            let mins = max(1, left / 60)
+            let line = pick(["Keep going.", "You're doing great, \(Lines.name).", "\(mins) minutes left. You've got this.", "One page at a time.",
+                             "Don't stop now.", "كمّل، إنت قدها.", "يلا يا بطل.", "فاضل \(mins) دقيقة. شد حيلك.", "ركّز، قربت تخلص."])
+            pet.say(line, for: 4)
+            if !mission { pet.act(A.talk, for: 2.8) }
+            if Bool.random(), !line.contains(where: { $0.isNumber }) { sayAloud(line) }      // lines with a number change every time
+        }
+
+        if mission {                                                                        // already dealing with something
+            if Date() > missionEnds { mission = false; pet.land(); pet.goIdle(); log("focus: a mission ran too long, called off") }
+            return
+        }
+        if ProcessInfo.processInfo.environment["DOCKPET_SNAPSHOT"] != nil { return }        // tests never touch your apps or tabs
+        guard input == nil, focusSettings.window?.isVisible != true, let front = NSWorkspace.shared.frontmostApplication else { return }
+        let name = (front.localizedName ?? "").lowercased()
+        if front.bundleIdentifier == "com.google.Chrome" {
+            // A new tab, Chrome's own pages and local files have no site and are left alone.
+            guard let tab = chromeActiveTab(), let host = AppDelegate.webHost(tab.url), !siteAllowed(host) else { return }
+            chaseTab(id: tab.id, host: host)
+            return
+        }
+        if AppDelegate.alwaysAllowed.contains(name) || FocusSettings.appList.contains(name) || front.activationPolicy != .regular { return }
+        if name == lastHidden, Date().timeIntervalSince(lastHiddenAt) < 8 { front.hide(); lastHiddenAt = Date(); return }   // he just had this tantrum
+        lastHidden = name; lastHiddenAt = Date()
+        tantrum(front)
+    }
+
+    // MARK: focus: closing a tab by hand, and the tantrum
+
+    var mission = false                       // he is off the Dock: on his way to a tab, or in a tantrum
+    var missionEnds = Date.distantPast
+    var rageUntil = Date.distantPast
+    var nextShout = Date.distantPast
+    static let shouts = ["HEY!!", "NO NO NO!", "BACK TO WORK!!", "CLOSE IT!!", "WHAT IS THIS?!", "FOCUS!!!", "AAAAAH!",
+                         "NOT NOW!!", "لأ لأ لأ!!", "ارجع لشغلك!!", "اقفل ده!!", "ركّز!!"]
+
+    /// Finds a Chrome tab by id and returns its address; with `close` it also closes it.
+    func chromeTab(_ id: String, close: Bool = false) -> String? {
+        guard !id.isEmpty, id.allSatisfy({ $0.isNumber }) else { return nil }
+        let src = """
+            tell application "Google Chrome"
+                repeat with w in windows
+                    repeat with t in tabs of w
+                        if ((id of t) as text) is "\(id)" then
+                            set u to URL of t
+                            \(close ? "close t" : "")
+                            return u
+                        end if
+                    end repeat
+                end repeat
+                return ""
+            end tell
+            """
+        return script(src)
+    }
+
+    /// Where the × of Chrome's selected tab is on screen, read through Accessibility (nil without the permission).
+    func tabCloseButton() -> CGPoint? {
+        guard AXIsProcessTrusted(),
+              let chrome = NSWorkspace.shared.runningApplications.first(where: { $0.bundleIdentifier == "com.google.Chrome" }) else { return nil }
+        let app = AXUIElementCreateApplication(chrome.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        func attr(_ e: AXUIElement, _ name: String) -> AnyObject? {
+            var v: AnyObject?
+            return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
+        }
+        func frame(_ e: AXUIElement) -> CGRect? {
+            guard let p = attr(e, kAXPositionAttribute), let s = attr(e, kAXSizeAttribute) else { return nil }
+            var pt = CGPoint.zero, sz = CGSize.zero
+            guard AXValueGetValue(p as! AXValue, .cgPoint, &pt), AXValueGetValue(s as! AXValue, .cgSize, &sz) else { return nil }
+            return CGRect(origin: pt, size: sz)
+        }
+        func kids(_ e: AXUIElement) -> [AXUIElement] { attr(e, kAXChildrenAttribute) as? [AXUIElement] ?? [] }
+        guard let w = attr(app, kAXFocusedWindowAttribute) ?? (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.first else { return nil }
+        var spot: CGPoint?, seen = 0
+        func search(_ e: AXUIElement, _ depth: Int) {
+            guard spot == nil, depth < 10, seen < 500 else { return }
+            seen += 1
+            let role = attr(e, kAXRoleAttribute) as? String ?? ""
+            if role == "AXWebArea" { return }                                    // the page itself: not where the tabs are
+            if role == "AXTabGroup" {
+                for tab in kids(e) where (attr(tab, kAXValueAttribute) as? NSNumber)?.intValue == 1 {
+                    if let b = kids(tab).first(where: { (attr($0, kAXRoleAttribute) as? String) == "AXButton" }), let f = frame(b), f.width > 4 {
+                        spot = CGPoint(x: f.midX, y: f.midY)
+                    } else if let f = frame(tab), f.width > 30 { spot = CGPoint(x: f.maxX - 17, y: f.midY) }
+                    if spot != nil { return }
+                }
+            }
+            for k in kids(e) { search(k, depth + 1) }
+        }
+        search(w as! AXUIElement, 0)
+        guard let s = spot, let primary = NSScreen.screens.first else { return nil }
+        return CGPoint(x: s.x, y: primary.frame.maxY - s.y)                      // Accessibility counts from the top, AppKit from the bottom
+    }
+
+    /// He runs up to the tab's ×, taps it, and only then does the tab close.
+    func chaseTab(id: String, host: String) {
+        let line = pick(["Nope. Closed it.", "Not now. Back to work.", "That can wait.", "مش وقته. قفلتها."])
+        guard pet.window?.isVisible == true, pet.state != .asleep, pet.state != .held, let x = tabCloseButton() else {
+            _ = chromeTab(id, close: true)                                       // he cannot get there: closed the plain way
+            log("focus: closed a tab on " + host)
+            strike(line)
+            return
+        }
+        mission = true; missionEnds = Date().addingTimeInterval(9)
+        log("focus: going to close a tab on " + host)
+        pet.putAway { [weak self] in
+            guard let self, self.mission else { return }
+            if let scr = NSScreen.screens.first(where: { $0.frame.contains(x) }) { self.pet.home = scr }
+            let vf = self.pet.screenFrame
+            self.pet.say(pick(["Hey! Not that.", "Oh no you don't.", "لأ لأ لأ."]), for: 1.6)
+            // He stops just under the ×, so that his raised hand lands on it.
+            self.pet.fly(to: CGPoint(x: x.x - 20, y: x.y - vf.minY - self.pet.bodyPt * 0.56), speed: 780) { [weak self] in
+                guard let self else { return }
+                self.pet.state = .busy; self.pet.facingLeft = false
+                self.pet.play(A.wave); self.pet.frameF = 4                       // the tap: his raised hand is on the ×
+                self.pet.hopUntil = Date().addingTimeInterval(0.35)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    guard let self, self.mission else { return }
+                    // You may have gone somewhere allowed, or ended the session, while he was on his way.
+                    let still = self.focusEnd != nil && (self.chromeTab(id).flatMap { AppDelegate.webHost($0) }.map { !self.siteAllowed($0) } ?? false)
+                    self.mission = false
+                    self.pet.goIdle()
+                    if still {
+                        _ = self.chromeTab(id, close: true)
+                        self.log("focus: closed a tab on " + host)
+                        self.strike(line)
+                    }
+                    self.pet.land()                                              // and he drops back to the Dock
+                }
+            }
+        }
+    }
+
+    /// Another app came to the front: he loses it, tears around the whole screen shouting, and the app is put away.
+    func tantrum(_ app: NSRunningApplication) {
+        let shown = app.localizedName ?? "That"
+        focusStrikes += 1
+        log("focus: tantrum over " + shown.lowercased())
+        startRage(seconds: 8)
+        sayAloud(pick(["Not now. Back to work.", "مش وقته. ارجع لشغلك."]))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            guard let self, self.focusEnd != nil, !app.isTerminated else { return }
+            let name = shown.lowercased()
+            if AppDelegate.alwaysAllowed.contains(name) || FocusSettings.appList.contains(name) { return }
+            app.hide()
+            self.lastHiddenAt = Date()
+            self.log("focus: hid " + name)
+        }
+    }
+
+    func startRage(seconds: TimeInterval) {
+        mission = true
+        rageUntil = Date().addingTimeInterval(seconds); missionEnds = rageUntil.addingTimeInterval(5)
+        nextShout = Date()
+        pet.putAway { [weak self] in
+            guard let self, self.mission else { return }
+            if self.pet.state == .asleep { self.pet.goIdle() }
+            self.pet.wear(.jacket)
+            self.pet.crazy = true
+            self.rageLeg()
+        }
+    }
+
+    func rageLeg() {
+        guard mission, pet.crazy, focusEnd != nil, Date() < rageUntil else { endRage(); return }
+        let vf = pet.screenFrame
+        let top = max(60, vf.height - pet.bodyPt - 90)
+        var p = CGPoint.zero
+        for _ in 0..<8 {                                                         // a far corner each time, so he crosses the screen
+            p = CGPoint(x: CGFloat.random(in: (vf.minX + 60)...(vf.maxX - 60)), y: CGFloat.random(in: 0...top))
+            if hypot(p.x - pet.petX, p.y - pet.petY) > min(vf.width, vf.height) * 0.45 { break }
+        }
+        pet.fly(to: p, speed: 520) { [weak self] in self?.rageLeg() }           // a run, but slow enough to read what he shouts
+    }
+
+    func endRage() {
+        guard mission else { return }
+        pet.crazy = false
+        pet.fly(to: CGPoint(x: pet.petX, y: 0), speed: 900) { [weak self] in         // straight back down to the Dock
+            guard let self else { return }
+            self.mission = false
+            self.pet.land()
+            self.pet.goIdle()
+            if self.focusEnd != nil { self.pet.say(pick(["Back to work.", "Okay. I'm calm. Go on.", "يلا كمّل."]), for: 2.6) }
+        }
+    }
+
+    // MARK: Instinct
+
+    /// Option+I with the mouse on him: type a message for Instinct.
+    @objc func messageInstinct() {
+        guard !recorder.running else { return }
+        pet.say("Ask me anything.", for: 120)
+        openPanel("ASK ME", width: 420) { [weak self] text in
+            guard let self else { return }
+            guard let text else { self.pet.say("Never mind then."); return }
+            self.voiceReply = false
+            self.replyModeUntil = Date().addingTimeInterval(180)
+            self.sendToInstinct(text)
+        }
+    }
+
+    /// Option+R with the mouse on him: speak, Option+R again to send what he heard.
+    @objc func talkToInstinct() {
+        if recorder.running {
+            pet.say("Got it...", for: 4)
+            recorder.stop { [weak self] text in
+                guard let self else { return }
+                self.pet.waiting = false
+                if text.isEmpty { self.recordingPlan = false; self.recordingMeet = false; self.pet.say("I didn't catch anything."); return }
+                if self.recordingPlan { self.recordingPlan = false; self.sendPlan(text, spoken: true); return }
+                if self.recordingMeet { self.recordingMeet = false; self.meetAnswer(text); return }
+                if self.voiceCommand(text) { return }
+                self.replyModeUntil = Date().addingTimeInterval(180)
+                let low = text.lowercased()
+                self.voiceReply = !(low.contains("as text") || low.contains("in text") || low.contains("by text") || low.contains("كتابة") || low.contains("نص"))
+                self.sendToInstinct(text)
+            }
+            return
+        }
+        guard input == nil else { return }
+        pet.waiting = true
+        if pet.state == .asleep { pet.wake("I'm up! I'm listening.") } else { pet.say("I'm listening...", for: 300) }
+        lastHeardAt = Date()
+        recorder.start(onText: { [weak self] t in self?.lastHeardAt = Date(); self?.pet.say("\u{201C}" + String(t.suffix(150)) + "\u{201D}", for: 300) },
+                       onError: { [weak self] msg in self?.pet.waiting = false; self?.recordingPlan = false; self?.recordingMeet = false; self?.pet.say(msg, for: 7) })
+    }
+
+    /// Short spoken orders he carries out himself; anything else is a question for Instinct.
+    func voiceCommand(_ heard: String) -> Bool {
+        let t = heard.lowercased().trimmingCharacters(in: CharacterSet.punctuationCharacters.union(.whitespaces))
+        guard t.split(separator: " ").count <= 4 else { return false }
+        let table: [([String], () -> Void)] = [
+            (["stop focus", "unfocus", "end focus"], { self.stopFocus(finished: false) }),
+            (["start focus", "focus mode", "focus"], { self.startFocus() }),
+            (["come back", "comeback"], { self.pet.comeBack() }),
+            (["disappear", "go away", "hide"], { self.pet.disappear() }),
+            (["continue", "keep going", "move"], { self.pet.resume() }),
+            (["stop", "stay", "freeze"], { self.pet.stop() }),
+            (["change clothes", "change your clothes"], { self.free { self.pet.nextOutfit() } }),
+            (["go to sleep", "sleep", "take a nap"], { self.doSleep() }),
+            (["wake up"], { self.doWake() }),
+            (["unmute", "voice on"], { if self.muted { self.toggleMute() } }),
+            (["mute", "text only", "be quiet"], { if !self.muted { self.toggleMute() } }),
+            (["get to work", "work"], { self.doWork() }),
+        ]
+        for (phrases, action) in table where phrases.contains(t) {
+            log("voice command: " + t)
+            pet.bubbleText = nil
+            action()
+            return true
+        }
+        return false
+    }
+
+    /// How he talks, so Instinct talks back the same way. Sent once.
+    func sendStyle() {
+        let n = Lines.name
+        let msg = """
+            [Middleman] One more thing to remember: this is how \(n) talks, so talk to him the same way. He talks casually, like he's thinking out loud \
+            with a friend. He often starts with "see", "like" or "بقولك إيه", then builds the idea as he goes, repeating a word or restarting a sentence \
+            when he's finding the right phrasing. He explains things through examples and little imagined conversations rather than formal descriptions. \
+            He switches naturally between Egyptian Arabic and English, especially for technical words. His tone is direct, warm and a little sarcastic. \
+            He wants an actual conversation, not someone giving him a presentation. Basically "you get what I mean?" energy, not corporate email energy. \
+            Match that with him from now on. No need to reply to this note.
+            """
+        guard instinctReady, online, instinct.send(msg) == nil else { return }
+        UserDefaults.standard.set(true, forKey: "style1")
+        log("style note: sent")
+    }
+
+    @discardableResult func sendToInstinct(_ text: String) -> Bool {
+        guard let newest = instinct.newestRow() else {
+            pet.say("I can't answer yet. Give DockPet Full Disk Access, then quit and reopen me.", for: 10)
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+            log("instinct: cannot read chat.db (no Full Disk Access)")
+            return false
+        }
+        voiceJobs.removeAll()                                          // a real question goes first
+        let wantsVoice = voiceReply && Date() < replyModeUntil && !muted
+        let said = "\(Lines.name) says: \"\(text)\""
+        if !online {
+            outbox.append(said)
+            pet.say("No internet right now. I'll pass it on when we're back.", for: 5)
+            log("offline: kept one message for later")
+            return true
+        }
+        if let err = instinct.send(wantsVoice ? said + " (Reply with a voice message.)" : said) {
+            pet.say("My brain is offline: " + String(err.prefix(80)), for: 8)
+            log("instinct: send failed: " + err)
+            return false
+        }
+        if !instinctReady { instinct.lastRow = newest; instinctReady = true }
+        pet.putAway { [weak self] in self?.pet.ponder() }
+        log("instinct: sent, watching from row \(instinct.lastRow)")
+        return true
+    }
+
+    // MARK: today's plan and reminders (kept by Instinct)
+
+    /// First time the Mac is opened each day: he asks for today's plan.
+    func maybeAskPlan() {
+        let hour = Calendar.current.component(.hour, from: Date())
+        guard !planGiven, hour >= 5, Date().timeIntervalSince(askedPlanAt) > 1800, focusEnd == nil, input == nil,
+              !recorder.running, !screenOff, pet.state != .held else { return }
+        askPlan()
+    }
+
+    @objc func askPlan() {
+        guard input == nil, !recorder.running else { return }
+        askedPlanAt = Date()
+        if pet.state == .asleep { pet.wake(pick(Lines.woken)) }
+        UserDefaults.standard.set(today, forKey: "planDay")
+        nextScheduleCheck = Date().addingTimeInterval(Double.random(in: 2700...4500))
+        let f = DateFormatter(); f.dateFormat = "EEEE d MMM, HH:mm"
+        if event("\(Lines.name) just opened his laptop. It's \(f.string(from: Date())). Greet him like a friend, ask how he is, and ask what his schedule is today. Keep it short.") {
+            pet.putAway { [weak self] in self?.pet.ponder() }
+            replyFallback = { [weak self] in self?.localAskPlan() }; fallbackAt = Date().addingTimeInterval(75)
+        } else { localAskPlan() }
+    }
+
+    /// His own morning question, used offline or when no answer comes back.
+    func localAskPlan() {
+        let q = "\(Lines.greeting()) What's your schedule today?"
+        pet.putAway { [weak self] in
+            guard let self else { return }
+            self.pet.wear(.jacket); self.pet.goIdle()
+            self.sayAloud("What's your schedule today?")
+            self.pet.ask(Question(text: q, yesLabel: "TYPE", noLabel: "SPEAK",
+                yes: { [weak self] _ in
+                    self?.pet.say("Go on, I'm writing it down.", for: 300)
+                    self?.openPanel("TODAY'S PLAN", width: 520) { [weak self] text in
+                        guard let text else { self?.pet.say("Tell me later then."); return }
+                        self?.sendPlan(text, spoken: false)
+                    }
+                },
+                no: { [weak self] _ in self?.recordingPlan = true; self?.talkToInstinct() }))
+            self.pet.bubbleUntil = Date().addingTimeInterval(60)
+        }
+    }
+
+    func sendPlan(_ text: String, spoken: Bool) {
+        let f = DateFormatter(); f.dateFormat = "EEEE d MMM"
+        voiceReply = spoken; replyModeUntil = Date().addingTimeInterval(180)
+        guard sendToInstinct("My schedule for today (\(f.string(from: Date()))): \(text)") else { return }
+        UserDefaults.standard.set(today, forKey: "planDay")
+        nextScheduleCheck = Date().addingTimeInterval(Double.random(in: 2700...4500))
+        log("plan: sent (\(text.count) chars)")
+    }
+
+    /// About once an hour he asks Instinct what you should be doing now, then asks you whether you did it.
+    func scheduleTick() {
+        if ProcessInfo.processInfo.environment["DOCKPET_SNAPSHOT"] != nil { return }
+        maybeAskPlan()
+        if planGiven, nextScheduleCheck == .distantFuture { nextScheduleCheck = Date().addingTimeInterval(Double.random(in: 1200...2400)) }
+        guard reminders, planGiven, instinctReady, online, Date() > nextScheduleCheck, input == nil, !recorder.running, player == nil,
+              pet.question == nil, Date() > speakingUntil else { return }
+        scheduleCheck()
+    }
+
+    @objc func scheduleCheck() {
+        guard instinctReady else { pet.say("I can't check yet. I need Full Disk Access."); return }
+        nextScheduleCheck = Date().addingTimeInterval(Double.random(in: 2700...4500))        // 45 to 75 minutes
+        let f = DateFormatter(); f.dateFormat = "HH:mm"
+        guard event("Schedule check, it's \(f.string(from: Date())). From what \(Lines.name) told you about today, tell him what he should be doing right now and ask if he's done it. One or two short sentences.") else { return }
+        awaitingCheck = true
+        replyModeUntil = .distantPast                                  // reminders are read aloud
+        log("schedule check: asked")
+    }
+
+    /// TYPE / SPEAK buttons under what he just said, so a conversation keeps going from the character.
+    func offerReply(_ text: String) {
+        guard input == nil, !recorder.running, pet.question == nil, window.isVisible else { return }
+        pet.ask(Question(text: text, yesLabel: "TYPE", noLabel: "SPEAK",
+            yes: { [weak self] _ in self?.messageInstinct() },
+            no: { [weak self] _ in self?.talkToInstinct() }))
+        pet.bubbleUntil = Date().addingTimeInterval(40)
+    }
+
+    func askIfDone() {
+        pet.ask(Question(text: "Did you do it?", yesLabel: "DONE", noLabel: "NOT YET",
+            yes: { [weak self] p in self?.answerCheck("Yes, I did it.") },
+            no: { [weak self] p in self?.answerCheck("Not yet.") }))
+        pet.bubbleUntil = Date().addingTimeInterval(45)
+    }
+
+    func answerCheck(_ text: String) {
+        voiceReply = true; replyModeUntil = Date().addingTimeInterval(180)
+        sendToInstinct(text)
+    }
+
+    @objc func toggleReminders() {
+        UserDefaults.standard.set(!reminders, forKey: "scheduleReminders")
+        pet.say(reminders ? "I'll remind you through the day." : "Okay, no reminders.")
+    }
+
+    @objc func toggleLogin() {
+        do {
+            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister(); pet.say("I won't open by myself anymore.") }
+            else { try SMAppService.mainApp.register(); pet.say("I'll be here every time you log in.") }
+        } catch { pet.say("I couldn't change that: " + String(error.localizedDescription.prefix(60)), for: 6) }
+    }
+
+    func pollInstinct() {
+        if replyFallback != nil, Date() > fallbackAt {                  // nothing came back: he handles it himself
+            let fb = replyFallback; replyFallback = nil
+            lastTimeout = Date()
+            log("instinct: no answer in time, using his own line")
+            fb?()
+        }
+        if online, !outbox.isEmpty, voiceJobs.isEmpty {
+            let msg = outbox.removeFirst()
+            if let err = instinct.send(msg) { log("outbox: send failed: " + err) } else { log("outbox: passed on a saved message") }
+        }
+        for m in instinct.fetchNew() {
+            instinct.lastRow = max(instinct.lastRow, m.row)
+            log("instinct: reply row \(m.row), text \(m.text?.count ?? 0) chars, audio \(m.audio.count)")
+            if let job = voiceJobs.first, job.sentAt != nil {
+                if let a = m.audio.first {
+                    _ = a
+                    voiceFiles.append((m.row, job.key, job.play, job.sentAt ?? Date(), 0))
+                    voiceJobs.removeFirst()
+                }
+                continue                                                // its text ("sure!") is not a reply to show
+            }
+            replyFallback = nil
+            if let t = m.text {
+                let aloud = Date() < replyModeUntil ? voiceReply : true          // an unprompted reminder is always read aloud
+                speak(t, aloud: aloud && m.audio.isEmpty)
+            }
+            let asksSomething = !m.audio.isEmpty || (m.text.map { $0.contains("?") || $0.contains("؟") } ?? false)
+            if !awaitingCheck, asksSomething, m.audio.isEmpty {
+                let short = (m.text ?? "").count <= 150 ? (m.text ?? "Your turn.") : "Your turn."
+                DispatchQueue.main.asyncAfter(deadline: .now() + max(0.5, speakingUntil.timeIntervalSinceNow - 0.2)) { [weak self] in self?.offerReply(short) }
+            }
+            if awaitingCheck, m.text != nil || !m.audio.isEmpty {
+                awaitingCheck = false                                   // the reminder may be text, a voice message, or both
+                let wait = m.audio.isEmpty ? max(0.5, speakingUntil.timeIntervalSinceNow + 0.3) : 14
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in self?.askIfDone() }
+            }
+            if !m.audio.isEmpty { pendingRows.append((m.row, 0)) }
+        }
+        pumpVoice()
+        // A voice reply is a file that Messages may still be downloading.
+        // A voice message is a file Messages may still be downloading: ask for it again until it is there (up to about 3 minutes).
+        if player == nil, Date() > speakingUntil, let r = pendingRows.first {
+            pendingRows.removeFirst()
+            if let path = instinct.readyAudio(row: r.row) { log("voice message: ready after \(r.tries) checks"); play(path); return }
+            if r.tries < 130 {
+                pendingRows.append((r.row, r.tries + 1))
+                if r.tries == 12 { pet.say("Hold on, the voice message is still arriving...", for: 6) }
+            } else {
+                let states = instinct.audioFiles(row: r.row).map { "\($0.state):" + ($0.path.isEmpty ? "no path" : "no file") }.joined(separator: ",")
+                log("voice message: never arrived for row \(r.row) [\(states)]")
+                pet.say("That voice message never downloaded. Open Messages once and ask me again.", for: 8)
+            }
+        }
+        guard player == nil, Date() > speakingUntil, let first = pendingAudio.first else { return }
+        pendingAudio.removeFirst()
+        if FileManager.default.fileExists(atPath: first.path) { play(first.path, quiet: first.quiet) }
+        else if first.tries < 25 { pendingAudio.append((first.path, first.tries + 1, first.quiet)) }
+        else { pet.say("I lost my voice for a second. Ask me again.", for: 6) }
+    }
+
+    /// Shows a reply in his bubble, a page at a time, while he talks.
+    func speak(_ text: String, aloud: Bool) {
+        var pages: [String] = [], cur = ""
+        for word in text.split(whereSeparator: { $0 == " " || $0 == "\n" }) {
+            if cur.count + word.count + 1 > 150, !cur.isEmpty { pages.append(cur); cur = "" }
+            cur += (cur.isEmpty ? "" : " ") + word
+        }
+        if !cur.isEmpty { pages.append(cur) }
+        if pet.state == .asleep { pet.wake(pick(Lines.woken)) }
+        var at = max(Date(), speakingUntil).timeIntervalSinceNow + (pet.state == .busy ? 1.4 : 0)
+        for (i, page) in pages.enumerated() {
+            let secs = max(3.5, Double(page.count) / 13)
+            let shown = pages.count > 1 ? page + "  (\(i + 1)/\(pages.count))" : page
+            DispatchQueue.main.asyncAfter(deadline: .now() + at) { [weak self] in
+                guard let self else { return }
+                self.pet.wear(.jacket)
+                self.pet.say(shown, for: secs + 0.3)
+                self.pet.act(A.talk, for: secs)
+            }
+            at += secs + 0.25
+        }
+        speakingUntil = Date().addingTimeInterval(at)
+    }
+
+    // MARK: voice lines spoken by Instinct
+
+    static func fixedLines(_ name: String) -> [String] {
+        ["بتعمل إيه دلوقتي؟", "إنت بتعمل إيه دلوقتي يا \(name)؟", "لسه شغال ولا سرحت؟",
+         "What are you doing right now?", "Hey \(name), what are you doing right now?", "Still on task, or did you drift?",
+         "جدع. كمّل.", "Good. Keep going.", "يلا ارجع لشغلك. أنا شايفك.", "Then close it and get back. I'm watching.",
+         "Keep going.", "You're doing great, \(name).", "One page at a time.", "Don't stop now.", "كمّل، إنت قدها.", "يلا يا بطل.", "ركّز، قربت تخلص.",
+         "Nope. Closed it.", "Not now. Back to work.", "That can wait.", "مش وقته. قفلتها.", "مش وقته. ارجع لشغلك.",
+         "Focus mode off.", "What's your schedule today?", "مين ده اللي قاعد جمبك؟"]
+    }
+
+    func voiceKey(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func cachedVoice(_ key: String) -> String? {
+        (try? FileManager.default.contentsOfDirectory(atPath: voiceDir.path))?.first { $0.hasPrefix(key + ".") }.map { voiceDir.appendingPathComponent($0).path }
+    }
+
+    /// Says a line in Instinct's voice: from the saved file if he has it, otherwise he asks Instinct for it (and keeps it).
+    func sayAloud(_ text: String, play: Bool = true, fetch: Bool = true) {
+        if ProcessInfo.processInfo.environment["DOCKPET_SNAPSHOT"] != nil || muted { return }
+        let key = voiceKey(text)
+        if let file = cachedVoice(key) { if play { pendingAudio.append((file, 0, true)) }; return }
+        // After a timed-out question a late answer may still be on its way; a new request now would be mixed up with it.
+        guard fetch, Date().timeIntervalSince(lastTimeout) > 120, instinctReady, online,
+              !voiceJobs.contains(where: { $0.key == key }), voiceJobs.count < 40 else { return }
+        voiceJobs.append(VoiceJob(text: text, key: key, play: play, sentAt: nil))
+    }
+
+    /// One request at a time: send, wait for the voice message, save it.
+    func pumpVoice() {
+        if let j = voiceJobs.first, let sent = j.sentAt, Date().timeIntervalSince(sent) > 120 {
+            log("voice: no voice message came back for a line, skipped")
+            voiceJobs.removeFirst()
+        }
+        if let j = voiceJobs.first, j.sentAt == nil, Date().timeIntervalSince(lastVoiceSend) > 4 {
+            if let err = instinct.send("Voice line. Reply with only a voice message that says exactly this, nothing else: \"\(j.text)\"") {
+                log("voice: send failed: " + err); voiceJobs.removeFirst()
+            } else { voiceJobs[0].sentAt = Date(); lastVoiceSend = Date(); log("voice: asked for a line (\(voiceJobs.count) queued)") }
+        }
+        guard let f = voiceFiles.first else { return }
+        voiceFiles.removeFirst()
+        if let path = instinct.readyAudio(row: f.row) {
+            let ext = (path as NSString).pathExtension
+            let dest = voiceDir.appendingPathComponent(f.key + "." + (ext.isEmpty ? "caf" : ext))
+            try? FileManager.default.copyItem(atPath: path, toPath: dest.path)
+            log("voice: saved a line after \(f.tries) checks")
+            if f.play, Date().timeIntervalSince(f.asked) < 60 { pendingAudio.append((dest.path, 0, true)) }
+        } else if f.tries < 130 { voiceFiles.append((f.row, f.key, f.play, f.asked, f.tries + 1)) }
+        else { log("voice: a line's file never arrived (row \(f.row))") }
+    }
+
+    /// Tells Instinct, once, that it is being talked to through the character, so it answers like a person standing there.
+    /// The situation, told to Instinct once: he is the middleman, Instinct is the friend behind him.
+    @objc func brief() {
+        guard instinctReady else { pet.say("I need Full Disk Access first."); return }
+        let n = Lines.name
+        let msg = """
+            [Middleman] Setup, please remember this for all our chats. I'm a middleman: a small pixel character of \(n) that lives on his Mac's Dock. \
+            \(n) talks to me, I pass his words to you, and whatever you send back I show in my speech bubble or play out loud. He never opens this chat, \
+            so I am your face and your voice. He wants you to be a real human friend to him through me, not an assistant. So: ask him about his schedule \
+            at the start of the day and keep up with it. Ask what's been happening lately. Ask if he's good. Remember what he tells you and bring it up later. \
+            Tease him a little, encourage him when he studies, and message him by yourself whenever a friend would. \
+            Keep every message short (one to three sentences), natural, in the language he uses (Egyptian Arabic or English). Speak to him directly, as "you". \
+            How my messages work: lines starting with [Middleman] are from me, telling you what is happening (he opened his laptop, it's time to check on him, \
+            he finished a focus session). Lines starting with "\(n) says:" are his own words. If a message ends with "(Reply with a voice message.)", \
+            answer with a voice message; otherwise answer with text. If a message starts with "Voice line.", reply with only a voice message saying exactly \
+            the quoted text. Reply to this setup with one short line to \(n).
+            """
+        voiceJobs.removeAll()
+        if let err = instinct.send(msg) { log("brief: send failed: " + err); pet.say("My brain is offline: " + String(err.prefix(60)), for: 6); return }
+        UserDefaults.standard.set(true, forKey: "briefed2")
+        voiceReply = false; replyModeUntil = Date().addingTimeInterval(180)
+        log("brief: sent (middleman version)")
+    }
+
+    @objc func learnVoices() {
+        let missing = AppDelegate.fixedLines(Lines.name).filter { cachedVoice(voiceKey($0)) == nil }
+        guard instinctReady else { pet.say("I need Full Disk Access first."); return }
+        guard !missing.isEmpty else { pet.say("I already know all my lines."); return }
+        for l in missing { sayAloud(l, play: false) }
+        pet.say("Learning \(missing.count) lines. Give me a few minutes.", for: 6)
+        log("voice: learning \(missing.count) lines")
+    }
+
+    @objc func toggleMute() {
+        UserDefaults.standard.set(!muted, forKey: "muted")
+        if muted { player?.terminate(); voiceJobs.removeAll(); pendingAudio.removeAll(); pendingRows.removeAll() }
+        pet.say(muted ? "Muted. Text only from now on." : "Voice is back on.")
+        log(muted ? "voice: muted" : "voice: on")
+    }
+
+    func play(_ path: String, quiet: Bool = false) {
+        if muted { if !quiet { pet.say("(a voice message arrived, but I'm muted)", for: 5) }; return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
+        p.arguments = [path]
+        p.terminationHandler = { [weak self] proc in
+            DispatchQueue.main.async {
+                self?.player = nil
+                if self?.quietPlay == false { self?.pet.bubbleText = nil; if self?.awaitingCheck == false { self?.offerReply("\u{266A} Your turn.") } }
+                if self?.pet.actUntil != nil { self?.pet.goIdle() }
+                if proc.terminationStatus != 0 { self?.pet.say("I couldn't play that voice message.", for: 6); self?.log("playback failed (exit \(proc.terminationStatus)) for ." + (path as NSString).pathExtension + " file") }
+            }
+        }
+        do { try p.run() } catch { pet.say("I lost my voice for a second."); return }
+        player = p
+        self.quietPlay = quiet
+        if !quiet { pet.wear(.jacket); pet.say("\u{266A} \u{266B}", for: 600) }
+        pet.act(A.talk, for: 600)
+        speakingUntil = Date().addingTimeInterval(1)
+    }
+
+    func send(_ text: String) {
+        let pb = NSPasteboard.general
+        let old = pb.string(forType: .string)
+        pb.clearContents(); pb.setString(text, forType: .string)
+        pet.say("On it.", for: 2)
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: claudeID) else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, _ in
+            func press(_ key: Int, _ flags: CGEventFlags = []) {
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(key), keyDown: down)
+                    e?.flags = flags
+                    e?.post(tap: .cghidEventTap)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { press(kVK_ANSI_V, .maskCommand) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { press(kVK_Return) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                if let old { pb.clearContents(); pb.setString(old, forType: .string) }
+                self?.pet.say("Sent to Claude.")
+            }
+        }
+    }
+
+    func buildMenu() -> NSMenu {
+        let m = NSMenu()
+        func add(_ title: String, _ sel: Selector) { let i = NSMenuItem(title: title, action: sel, keyEquivalent: ""); i.target = self; m.addItem(i) }
+        add("Change clothes", #selector(change))
+        add("Get to work", #selector(doWork))
+        add("Take a nap", #selector(doSleep))
+        add("Wake up", #selector(doWake))
+        add("Come here", #selector(come))
+        m.addItem(.separator())
+        add("Stop (stay still)", #selector(doStop))
+        add("Continue", #selector(doContinue))
+        add("Go into the widget (disappear)", #selector(doDisappear))
+        add("Come out to the Dock (come back)", #selector(doComeBack))
+        add(widgetOff ? "Widget: hidden" : "Widget: shown", #selector(toggleWidget))
+        add(widgetOnTop ? "Widget: above windows" : "Widget: on the desktop", #selector(toggleWidgetTop))
+        m.addItem(.separator())
+        add("Meet someone  (Option+L)", #selector(meet))
+        add("Message Claude  (Option+W on him)", #selector(messageClaude))
+        add("Ask him  (Option+I on him)", #selector(messageInstinct))
+        add(recorder.running ? "Done talking  (Option+H)" : "Talk to him  (Option+H anywhere)", #selector(talkToInstinct))
+        m.addItem(.separator())
+        m.addItem(.separator())
+        add(focusEnd == nil ? "New focus session...  (Option+F on him)" : "STOP FOCUS  (Option+F, or click the timer)", #selector(toggleFocus))
+        add(muted ? "Voice: OFF (text only)" : "Voice: on", #selector(toggleMute))
+        add(checkIns ? "Check on me: on" : "Check on me: off", #selector(toggleCheckIns))
+        add("Check on me now", #selector(checkIn))
+        add("Learn my voice lines", #selector(learnVoices))
+        add("Explain the setup to his brain again", #selector(brief))
+        m.addItem(.separator())
+        add(planGiven ? "Change today's plan" : "Tell him today's plan", #selector(askPlan))
+        add("What should I be doing now?", #selector(scheduleCheck))
+        add(reminders ? "Schedule reminders: on" : "Schedule reminders: off", #selector(toggleReminders))
+        add(SMAppService.mainApp.status == .enabled ? "Open at login: on" : "Open at login: off", #selector(toggleLogin))
+        m.addItem(.separator())
+        let k = NSMenuItem(title: AXIsProcessTrusted() ? "Keyboard words: on" : "Keyboard words: OFF, click to allow", action: #selector(allow), keyEquivalent: "")
+        k.target = self; m.addItem(k)
+        add("Quit", #selector(quit))
+        return m
+    }
+
+    func free(_ body: @escaping () -> Void) {
+        guard pet.state != .busy, pet.state != .held else { return }
+        if pet.state == .asleep { pet.wake(pick(Lines.woken)); return }
+        pet.putAway(then: body)
+    }
+
+    @objc func change() { free { self.pet.nextOutfit() } }
+    @objc func doWork() { free { self.pet.work() } }
+    @objc func doPhone() { free { self.pet.usePhone() } }
+    @objc func doSleep() { if pet.state != .asleep { free { self.pet.sleep() } } }
+    @objc func doWake() { pet.wake(pick(Lines.woken)) }
+    @objc func come() {
+        free {
+            let m = NSEvent.mouseLocation, vf = self.pet.screenFrame
+            self.pet.walk(to: CGPoint(x: min(vf.maxX - 60, max(vf.minX + 60, m.x + 50)), y: max(0, m.y - vf.minY - self.pet.bodyPt / 2)), fast: true)
+        }
+    }
+    @objc func doStop() { pet.stop() }
+    @objc func doContinue() { pet.resume() }
+    @objc func doDisappear() { pet.disappear() }
+    var widgetOff: Bool { UserDefaults.standard.bool(forKey: "widgetOff") }
+    var widgetOnTop: Bool { UserDefaults.standard.bool(forKey: "widgetOnTop") }
+    func applyWidgetSettings() {
+        widgetWindow.level = widgetOnTop ? .floating : NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
+        if widgetOff { widgetWindow.orderOut(nil) } else { widgetWindow.orderFrontRegardless() }
+    }
+    @objc func toggleWidget() {
+        UserDefaults.standard.set(!widgetOff, forKey: "widgetOff")
+        if widgetOff { pet.comeBack() }                       // never leave him with nowhere to be
+        applyWidgetSettings()
+    }
+    @objc func toggleWidgetTop() { UserDefaults.standard.set(!widgetOnTop, forKey: "widgetOnTop"); applyWidgetSettings() }
+    @objc func doComeBack() { pet.comeBack() }
+    @objc func allow() {
+        if AXIsProcessTrusted() { pet.say("Press Option, then type stop, continue, disappear or comeback.", for: 6); return }
+        askedForTrust = true
+        AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+    @objc func quit() { NSApp.terminate(nil) }
+
+    /// Debug: walks through the states, saves a picture of each to `dir`, then quits.
+    func shotPet(_ dir: String, _ name: String) {
+        guard let rep = pet.bitmapImageRepForCachingDisplay(in: pet.bounds) else { return }
+        pet.cacheDisplay(in: pet.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/" + name + ".png"))
+    }
+
+    func selfTest(_ dir: String) {
+        func shot(_ name: String) {
+            guard let rep = pet.bitmapImageRepForCachingDisplay(in: pet.bounds) else { return }
+            pet.cacheDisplay(in: pet.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/" + name + ".png"))
+            print(name, pet.state, pet.outfit, pet.anim.sheet, pet.currentFrame, "pos", Int(pet.petX), Int(pet.petY), "visible", window.isVisible)
+        }
+        if dir.hasSuffix("widget") {
+            func wshot(_ name: String) {
+                guard let rep = widget.bitmapImageRepForCachingDisplay(in: widget.bounds) else { return }
+                widget.cacheDisplay(in: widget.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: dir + "/" + name + ".png"))
+                print(name, widget.mode, widget.anim.sheet, widget.currentFrame, "x", Int(widget.x), "petVisible", window.isVisible, "text", widget.text ?? "-")
+            }
+            func after(_ t: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
+            let hold = { self.widget.next = .distantFuture; self.widget.lastHover = Date() }
+            if ProcessInfo.processInfo.environment["DOCKPET_VISIT"] != nil {
+                after(1.0) { self.pet.disappear()
+                    after(1.5) { self.widget.goIdle(); hold(); self.widget.visit()
+                        after(2.5) { wshot("v1-card-empty"); self.shotPet(dir, "v2-visiting"); print("visit:", self.pet.outfit, self.pet.bubbleText ?? "-", "visible", self.window.isVisible)
+                            after(7.0) { print("bye:", self.pet.bubbleText ?? "-")
+                                after(4.0) { wshot("v3-home-again"); print("after:", self.pet.outfit, "visible", self.window.isVisible); NSApp.terminate(nil) } } } } }
+                return
+            }
+            after(1.0) { wshot("w1-away-pet-on-dock"); self.pet.disappear()
+                after(1.5) { hold(); wshot("w2-home"); self.widget.goIdle(); hold(); self.widget.press()
+                    after(0.4) { wshot("w3-running-out")
+                        after(2.0) { wshot("w4-empty-card")
+                            // drag him from the Dock and drop him on the card
+                            let c = self.widget.cardOnScreen!
+                            self.pet.dragging = true; self.pet.dragStart = .zero; self.pet.state = .held
+                            CGWarpMouseCursorPosition(CGPoint(x: c.midX, y: NSScreen.screens[0].frame.maxY - c.midY))
+                            after(0.5) {
+                                if let ev = NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: self.window.windowNumber,
+                                                               context: nil, eventNumber: 0, clickCount: 1, pressure: 0) { self.pet.mouseUp(with: ev) }
+                                after(1.5) { wshot("w5-dropped-home"); NSApp.terminate(nil) } } } } } }
+            return
+        }
+        if dir.hasSuffix("focus") {           // still while focusing, the tantrum, and the run up to Chrome's tab × (nothing is closed or hidden)
+            func after(_ t: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
+            func where_(_ tag: String) { print(tag, pet.state, pet.anim.sheet, "pos", Int(pet.petX), Int(pet.petY), "flying", pet.flying, "crazy", pet.crazy, "say", pet.bubbleText ?? "-") }
+            after(0.3) { self.pet.goIdle(think: 0.2); self.focusEnd = Date().addingTimeInterval(1499); self.pet.focusing = true; self.focusTick()
+                let x0 = self.pet.petX
+                after(8.0) { where_("still:"); print("moved while focusing:", abs(self.pet.petX - x0) > 1 || self.pet.state != .idle)
+                    self.startRage(seconds: 3.0)
+                    for i in 1...6 { after(Double(i) * 0.5) { where_("rage \(i):"); if i == 3 { shot("f1-rage") } } }
+                    after(5.5) { where_("after rage:"); print("mission over:", !self.mission)
+                        let x = self.tabCloseButton()
+                        print("tab x:", x.map { "\(Int($0.x)),\(Int($0.y))" } ?? "not found", "screen", NSScreen.screens[0].frame.size, "trusted", AXIsProcessTrusted())
+                        guard let x else { NSApp.terminate(nil); return }
+                        let vf = self.pet.screenFrame
+                        self.mission = true; self.missionEnds = Date().addingTimeInterval(9)
+                        self.pet.fly(to: CGPoint(x: x.x - 20, y: x.y - vf.minY - self.pet.bodyPt * 0.56), speed: 780) {
+                            where_("at the tab:"); self.pet.state = .busy; self.pet.play(A.wave); self.pet.frameF = 4
+                            after(0.3) { shot("f2-tap"); self.mission = false; self.pet.goIdle(); self.pet.land()
+                                after(1.5) { where_("back down:"); NSApp.terminate(nil) } } } } } }
+            return
+        }
+        if dir.hasSuffix("outfit") {          // changing clothes while the laptop is closing used to leave him stuck
+            func after(_ t: Double, _ f: @escaping () -> Void) { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
+            after(0.3) { self.pet.goIdle(); self.pet.nextThink = .distantFuture; self.pet.work()
+                after(3.2) { self.pet.putAway { self.pet.nextOutfit() }; self.pet.nextThink = .distantFuture
+                    after(2.5) { shot("o1-after-change"); self.pet.ponder()
+                        after(0.9) { shot("o2-ponder"); self.pet.goIdle(); self.pet.nextThink = .distantFuture; self.pet.hop("Yes!")
+                            after(0.35) { shot("o3-celebrate")
+                                after(1.0) { self.pet.goIdle(); self.pet.nextThink = .distantFuture; self.pet.say("Keep going.")
+                                    self.focusEnd = Date().addingTimeInterval(1499); self.pet.focusing = true; self.focusTick()
+                                    after(0.3) { shot("o4-focus-timer"); self.pet.work()
+                                        after(3.0) { shot("o5-focus-laptop")
+                                            // a click on the timer must end the session
+                                            let r = self.pet.timerRect
+                                            if let ev = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: r.midX, y: r.midY), modifierFlags: [], timestamp: 0,
+                                                                           windowNumber: self.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { self.pet.mouseDown(with: ev) }
+                                            print("after timer click: focus running =", self.focusEnd != nil, "timer =", self.pet.timerText ?? "none")
+                                            after(1.5) { shot("o6-focus-stopped"); NSApp.terminate(nil) } } } } } } } } }
+            return
+        }
+        pet.nextThink = .distantFuture
+        let hold = { self.pet.nextThink = .distantFuture }
+        let steps: [(Double, () -> Void)] = [
+            (0.9, { shot("01-wave") }),
+            (2.2, { self.pet.goIdle(); hold(); self.pet.talkAloud("Is it lunch yet?") }),
+            (2.7, { shot("02-talk"); self.pet.goIdle(); hold(); self.pet.thinkAloud("Do pixels dream?") }),
+            (3.6, { shot("03-thinking") }),
+            (4.6, { shot("04-idea"); self.pet.goIdle(); hold(); self.pet.getAngry() }),
+            (5.3, { shot("05-angry"); self.pet.goIdle(); hold(); self.pet.getSad(); hold() }),
+            (6.3, { shot("06-sad"); self.pet.walk(to: CGPoint(x: self.pet.petX - 120, y: 60)) }),
+            (7.3, { shot("07-sad-walk"); self.pet.wear(.jacket); self.pet.walk(to: CGPoint(x: self.pet.petX + 200, y: 200)) }),
+            (8.3, { shot("08-walk"); self.pet.goIdle(); hold(); self.pet.hop("GOOOAL!") }),
+            (8.7, { shot("09-celebrate") }),
+            (9.6, { self.pet.goIdle(); hold(); self.pet.sleep() }),
+            (10.2, { shot("10-lying-down") }),
+            (12.0, { shot("11-asleep"); self.pet.wake("I'm up! I'm up!") }),
+            (12.6, { shot("12-waking") }),
+            (14.0, { self.pet.goIdle(); hold(); self.pet.walk(to: CGPoint(x: self.pet.petX - 300, y: 300), fast: true) }),
+            (14.5, { shot("13-run"); self.pet.stop() }),
+            (17.0, { shot("14-stopped-on-dock"); self.pet.resume(); hold(); self.pet.work() }),
+            (20.0, { shot("15-laptop"); NSApp.terminate(nil) }),
+        ]
+        for (t, f) in steps { DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f) }
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

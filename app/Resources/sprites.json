@@ -1,0 +1,152 @@
+{
+ "idle": {
+  "frameW": 262,
+  "frameH": 266,
+  "frames": 61,
+  "cols": 10,
+  "fps": 12,
+  "baseline": 257,
+  "bodyH": 240,
+  "file": "idle.png"
+ },
+ "sleep_sit": {
+  "frameW": 262,
+  "frameH": 266,
+  "frames": 61,
+  "cols": 10,
+  "fps": 12,
+  "baseline": 257,
+  "bodyH": 240,
+  "file": "sleep_sit.png"
+ },
+ "laptop": {
+  "frameW": 262,
+  "frameH": 266,
+  "frames": 61,
+  "cols": 10,
+  "fps": 12,
+  "baseline": 257,
+  "bodyH": 240,
+  "file": "laptop.png"
+ },
+ "run": {
+  "frameW": 324,
+  "frameH": 445,
+  "frames": 8,
+  "cols": 8,
+  "fps": 14,
+  "baseline": 441,
+  "bodyH": 405,
+  "file": "run.png"
+ },
+ "hoodie_run": {
+  "frameW": 324,
+  "frameH": 445,
+  "frames": 8,
+  "cols": 8,
+  "fps": 14,
+  "baseline": 441,
+  "bodyH": 405,
+  "file": "hoodie_run.png"
+ },
+ "walk": {
+  "file": "walk.png",
+  "frameW": 86,
+  "frameH": 146,
+  "frames": 7,
+  "cols": 7,
+  "fps": 9,
+  "baseline": 144,
+  "bodyH": 144
+ },
+ "wave": {
+  "file": "wave.png",
+  "frameW": 100,
+  "frameH": 151,
+  "frames": 7,
+  "cols": 7,
+  "fps": 9,
+  "baseline": 149,
+  "bodyH": 144
+ },
+ "talk": {
+  "file": "talk.png",
+  "frameW": 88,
+  "frameH": 148,
+  "frames": 7,
+  "cols": 7,
+  "fps": 8,
+  "baseline": 146,
+  "bodyH": 144
+ },
+ "angry": {
+  "file": "angry.png",
+  "frameW": 96,
+  "frameH": 149,
+  "frames": 7,
+  "cols": 7,
+  "fps": 9,
+  "baseline": 147,
+  "bodyH": 144
+ },
+ "sleep": {
+  "file": "sleep.png",
+  "frameW": 114,
+  "frameH": 127,
+  "frames": 7,
+  "cols": 7,
+  "fps": 6,
+  "baseline": 125,
+  "bodyH": 144
+ },
+ "wake": {
+  "file": "wake.png",
+  "frameW": 84,
+  "frameH": 147,
+  "frames": 7,
+  "cols": 7,
+  "fps": 7,
+  "baseline": 145,
+  "bodyH": 144
+ },
+ "celebrate": {
+  "file": "celebrate.png",
+  "frameW": 92,
+  "frameH": 161,
+  "frames": 7,
+  "cols": 7,
+  "fps": 10,
+  "baseline": 159,
+  "bodyH": 144
+ },
+ "hoodie_idle": {
+  "file": "hoodie_idle.png",
+  "frameW": 80,
+  "frameH": 150,
+  "frames": 7,
+  "cols": 7,
+  "fps": 4,
+  "baseline": 148,
+  "bodyH": 144
+ },
+ "hoodie_walk": {
+  "file": "hoodie_walk.png",
+  "frameW": 98,
+  "frameH": 149,
+  "frames": 7,
+  "cols": 7,
+  "fps": 6,
+  "baseline": 147,
+  "bodyH": 144
+ },
+ "think": {
+  "file": "think.png",
+  "frameW": 110,
+  "frameH": 280,
+  "frames": 8,
+  "cols": 8,
+  "fps": 4,
+  "baseline": 278,
+  "bodyH": 240
+ }
+}
