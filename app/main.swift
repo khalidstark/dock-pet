@@ -1099,6 +1099,141 @@ final class BrainMemory {
     func wipe() { history = []; facts = []; plan = ""; planDay = ""; save() }
 }
 
+// MARK: his day book (today's tasks, money spent, habits: what the card shows)
+
+struct DayTask { var id: String, title: String, time: Int?, done = false, moved = 0, asked = Date.distantPast }
+struct Spend { var amount: Double, what: String, day: String }
+struct Habit { var name: String, days: [String] }
+
+final class DayBook {
+    let file: URL = {
+        let env = ProcessInfo.processInfo.environment
+        if let f = env["DOCKPET_DAY_FILE"] { return URL(fileURLWithPath: f) }
+        if env["DOCKPET_SNAPSHOT"] != nil { return FileManager.default.temporaryDirectory.appendingPathComponent("dockpet-test-day.json") }   // tests never touch your real day
+        return Muse.dir.appendingPathComponent("day.json")
+    }()
+    var day = ""
+    var tasks: [DayTask] = []
+    var spends: [Spend] = []
+    var habits: [Habit] = []
+
+    static func key(_ d: Date = Date()) -> String { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: d) }
+    static func clock(_ m: Int) -> String { String(format: "%02d:%02d", m / 60, m % 60) }
+    static func minutes(_ s: String) -> Int? {
+        let p = s.split(separator: ":").compactMap { Int($0) }
+        guard p.count == 2, (0..<24).contains(p[0]), (0..<60).contains(p[1]) else { return nil }
+        return p[0] * 60 + p[1]
+    }
+    static var nowMinutes: Int { let c = Calendar.current.dateComponents([.hour, .minute], from: Date()); return (c.hour ?? 0) * 60 + (c.minute ?? 0) }
+    static func money(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v) }
+    var currency: String { UserDefaults.standard.string(forKey: "currency") ?? "EGP" }
+
+    init() {
+        if let d = try? Data(contentsOf: file), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            day = j["day"] as? String ?? ""
+            tasks = (j["tasks"] as? [[String: Any]] ?? []).compactMap {
+                guard let id = $0["id"] as? String, let title = $0["title"] as? String else { return nil }
+                return DayTask(id: id, title: title, time: $0["time"] as? Int, done: $0["done"] as? Bool ?? false, moved: $0["moved"] as? Int ?? 0)
+            }
+            spends = (j["spends"] as? [[String: Any]] ?? []).compactMap {
+                guard let a = $0["amount"] as? Double, let d = $0["day"] as? String else { return nil }
+                return Spend(amount: a, what: $0["what"] as? String ?? "", day: d)
+            }
+            habits = (j["habits"] as? [[String: Any]] ?? []).compactMap {
+                guard let n = $0["name"] as? String else { return nil }
+                return Habit(name: n, days: $0["days"] as? [String] ?? [])
+            }
+        }
+        roll()
+    }
+
+    /// A new day: yesterday's tasks go, old spending and habit marks are trimmed.
+    func roll() {
+        let today = DayBook.key()
+        guard day != today else { return }
+        day = today; tasks = []
+        let cut = DayBook.key(Date().addingTimeInterval(-40 * 86400))
+        spends.removeAll { $0.day < cut }
+        for i in habits.indices { habits[i].days.removeAll { $0 < cut } }
+        save()
+    }
+
+    func save() {
+        let j: [String: Any] = [
+            "day": day,
+            "tasks": tasks.map { t -> [String: Any] in
+                var d: [String: Any] = ["id": t.id, "title": t.title, "done": t.done, "moved": t.moved]
+                if let m = t.time { d["time"] = m }
+                return d },
+            "spends": spends.map { ["amount": $0.amount, "what": $0.what, "day": $0.day] as [String: Any] },
+            "habits": habits.map { ["name": $0.name, "days": $0.days] as [String: Any] }]
+        guard let d = try? JSONSerialization.data(withJSONObject: j) else { return }
+        try? d.write(to: file, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    /// In the order of the day: timed ones by the clock, then the ones with no time.
+    var ordered: [DayTask] {
+        tasks.enumerated().sorted { a, b in
+            let ta = a.element.time ?? Int.max, tb = b.element.time ?? Int.max
+            return ta != tb ? ta < tb : a.offset < b.offset
+        }.map { $0.element }
+    }
+    func index(_ id: String) -> Int? { tasks.firstIndex { $0.id == id } }
+    func spent(on d: String) -> Double { spends.filter { $0.day == d }.reduce(0) { $0 + $1.amount } }
+    func did(_ h: Habit, _ d: String = DayBook.key()) -> Bool { h.days.contains(d) }
+    func streak(_ h: Habit) -> Int {
+        var n = 0, d = Date()
+        if !did(h) { d = d.addingTimeInterval(-86400) }
+        while did(h, DayBook.key(d)) { n += 1; d = d.addingTimeInterval(-86400) }
+        return n
+    }
+    /// What his brain is told about the day.
+    var summary: String {
+        var s = ""
+        if !tasks.isEmpty {
+            s += "\nToday's tasks on your card: " + ordered.map { ($0.time.map { DayBook.clock($0) + " " } ?? "") + $0.title + ($0.done ? " (done)" : "") }.joined(separator: "; ")
+        }
+        let t = spent(on: day)
+        if t > 0 { s += "\nHe spent \(currency) \(DayBook.money(t)) today." }
+        if !habits.isEmpty { s += "\nHis habits: " + habits.map { $0.name + (did($0) ? " (done today)" : " (not yet today)") }.joined(separator: "; ") }
+        return s
+    }
+}
+
+extension Muse {
+    /// Reads one of his messages for what it changes in the day book. Most messages change nothing.
+    func extract(system: String, text: String, done: @escaping ([String: Any]?) -> Void) {
+        guard let key else { done(nil); return }
+        func obj(_ props: [String: Any]) -> [String: Any] {
+            ["type": "object", "additionalProperties": false, "required": Array(props.keys).sorted(), "properties": props]
+        }
+        func list(_ item: [String: Any]) -> [String: Any] { ["type": "array", "items": item] }
+        let str: [String: Any] = ["type": "string"], int: [String: Any] = ["type": "integer"]
+        let schema = obj([
+            "tasks": list(obj(["title": str, "time": str])), "replace": ["type": "boolean"],
+            "done": list(int), "move": list(obj(["id": int, "time": str])), "drop": list(int),
+            "spent": list(obj(["amount": ["type": "number"], "what": str])),
+            "habits_new": list(str), "habits_done": list(str)])
+        let body: [String: Any] = [
+            "model": "muse-ember-1.0", "reasoning_effort": "low", "max_completion_tokens": 3000,
+            "response_format": ["type": "json_schema", "json_schema": ["name": "day", "schema": schema, "strict": true]],
+            "messages": [["role": "system", "content": system], ["role": "user", "content": text]]]
+        var req = URLRequest(url: URL(string: "https://api.meta.ai/v1/chat/completions")!)
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        session.dataTask(with: req) { data, _, _ in
+            let j = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                .flatMap { ($0["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any] }
+                .flatMap { $0["content"] as? String }
+                .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] }
+            DispatchQueue.main.async { done(j) }
+        }.resume()
+    }
+}
+
 // MARK: focus session window (shown before every session)
 
 final class FlippedView: NSView { override var isFlipped: Bool { true } }
@@ -1243,6 +1378,122 @@ final class WidgetView: NSView {
     var winFrom = NSPoint.zero
     var dragged = false
     var lastKind = -1
+
+    // His day on the card: the pages it turns through, the circles, and the errands he runs to them.
+    enum Page: Int, CaseIterable { case scene, day, money, habits }
+    struct Errand { let page: Page, id: String?, line: String?, cheer: Bool }
+    var page = Page.scene
+    var pinnedUntil = Date.distantPast
+    var nextTurn = Date().addingTimeInterval(25)
+    var errands: [Errand] = []
+    var onErrand = false
+    var errandUntil = Date.distantPast
+    var pending: [String: Date] = [:]          // circles he has not run over to tick yet
+    var tickedAt: [String: Date] = [:]
+    var shownX: [String: CGFloat] = [:]        // where each circle is drawn; it slides to its place
+    var prompt: (id: String, until: Date)?     // he is asking about this task: DONE / LATER are on the card
+    var book: DayBook { (NSApp.delegate as! AppDelegate).book }
+    var rowY: CGFloat { card.maxY - 62 }
+    var doneRect: CGRect { CGRect(x: card.maxX - 114, y: card.maxY - 33, width: 46, height: 20) }
+    var laterRect: CGRect { CGRect(x: card.maxX - 64, y: card.maxY - 33, width: 52, height: 20) }
+    func dot(_ p: Page) -> CGPoint { CGPoint(x: card.midX - 18 + CGFloat(p.rawValue) * 12, y: card.minY + 9) }
+
+    func visibleTasks() -> [DayTask] {
+        let all = book.ordered
+        guard all.count > 6 else { return all }
+        let first = all.firstIndex { !$0.done } ?? all.count - 1
+        let start = max(0, min(first - 1, all.count - 6))
+        return Array(all[start..<start + 6])
+    }
+
+    func slots(_ n: Int) -> [CGFloat] {
+        guard n > 0 else { return [] }
+        let gap: CGFloat = n > 1 ? min(52, 260 / CGFloat(n - 1)) : 0
+        let x0 = card.midX - gap * CGFloat(n - 1) / 2
+        return (0..<n).map { x0 + gap * CGFloat($0) }
+    }
+
+    func circles(_ p: Page) -> [(id: String, x: CGFloat, title: String)] {
+        switch p {
+        case .day: let v = visibleTasks(); return zip(v, slots(v.count)).map { ($0.id, $1, ($0.time.map { DayBook.clock($0) + " " } ?? "") + $0.title) }
+        case .habits: let v = Array(book.habits.prefix(6)); return zip(v, slots(v.count)).map { ("h:" + $0.name, $1, $0.name) }
+        default: return []
+        }
+    }
+
+    func show(_ p: Page, for seconds: TimeInterval = 25) { page = p; pinnedUntil = Date().addingTimeInterval(seconds) }
+
+    /// Something changed in the day book: he runs over to that circle. `cheer` is a tick, made when he gets there.
+    func errand(_ p: Page, _ id: String?, line: String? = nil, cheer: Bool = false) {
+        if cheer, let id { pending[id] = Date().addingTimeInterval(7) }
+        errands.append(Errand(page: p, id: id, line: line, cheer: cheer))
+    }
+
+    /// A task's time has come: he runs to its circle and asks, with DONE and LATER on the card.
+    func check(_ t: DayTask) {
+        prompt = (t.id, Date().addingTimeInterval(90))
+        show(.day, for: 95)
+        let tx = circles(.day).first { $0.id == t.id }?.x ?? x
+        actDone = nil; onDone = nil
+        let q = (t.time.map { DayBook.clock($0) + ", " } ?? "") + t.title + ". Done?"
+        go(to: tx, fast: true) { [weak self] in self?.say(q, for: 90); self?.act(A.talk, for: 2.5) }
+    }
+
+    func dayTick(_ now: Date) {
+        for p in [Page.day, .habits] {
+            for c in circles(p) {
+                let cur = shownX[c.id] ?? c.x
+                shownX[c.id] = abs(c.x - cur) < 0.5 ? c.x : cur + (c.x - cur) * 0.12
+            }
+        }
+        if let p = prompt, now > p.until { prompt = nil; text = nil }
+        if onErrand, now > errandUntil { onErrand = false }
+        if !errands.isEmpty, !onErrand {
+            if mode == .away || leaving {                              // he is out on the Dock: the card updates by itself
+                for e in errands { show(e.page); if e.cheer, let id = e.id { pending[id] = nil; tickedAt[id] = now } }
+                errands = []
+            } else {
+                let e = errands.removeFirst()
+                onErrand = true; errandUntil = now.addingTimeInterval(6)
+                show(e.page, for: 30)
+                let tx = e.id.flatMap { id in circles(e.page).first { $0.id == id }?.x } ?? x
+                actDone = nil; onDone = nil
+                go(to: tx, fast: true) { [weak self] in
+                    guard let self else { return }
+                    self.onErrand = false
+                    if let l = e.line, self.text == nil { self.say(l, for: 2.8) }
+                    if e.cheer, let id = e.id {
+                        self.pending[id] = nil; self.tickedAt[id] = Date(); self.hopUntil = Date().addingTimeInterval(0.6)
+                        self.once(A.celebrate) { [weak self] in self?.goIdle() }
+                    } else if e.line != nil { self.act(A.talk, for: 2.2) } else { self.goIdle(after: 1) }
+                }
+            }
+        }
+        if now > pinnedUntil, now > nextTurn, prompt == nil, errands.isEmpty, !onErrand {
+            nextTurn = now.addingTimeInterval(22)
+            let weekAgo = DayBook.key(now.addingTimeInterval(-6 * 86400))
+            var has = [Page.scene]
+            if !book.tasks.isEmpty { has.append(.day) }
+            if book.spends.contains(where: { $0.day >= weekAgo }) { has.append(.money) }
+            if !book.habits.isEmpty { has.append(.habits) }
+            page = has[((has.firstIndex(of: page) ?? -1) + 1) % has.count]
+        }
+    }
+
+    /// A click on the card that is meant for the day book and not for him.
+    func tap(_ p: CGPoint) -> Bool {
+        guard let app = NSApp.delegate as? AppDelegate else { return false }
+        if let pr = prompt {
+            if doneRect.contains(p) { app.finish(pr.id); return true }
+            if laterRect.contains(p) { app.later(pr.id); return true }
+        }
+        for pg in Page.allCases where hypot(p.x - dot(pg).x, p.y - dot(pg).y) < 7 { show(pg, for: 60); return true }
+        for c in circles(page) where hypot(p.x - (shownX[c.id] ?? c.x), p.y - rowY) < 15 {
+            if page == .day { app.toggleTask(c.id) } else { app.toggleHabit(String(c.id.dropFirst(2))) }
+            return true
+        }
+        return false
+    }
 
     static let lines = ["See, I live in here now.", "Like... nice card, right?", "Did you drink water?", "Yalla, one more page.",
                         "Okay okay, focus.", "Who keeps moving these windows?", "Hmm hm hmm...", "Is it lunch yet?",
@@ -1408,11 +1659,12 @@ final class WidgetView: NSView {
                     lastPetText = t
                     let isThought = pet.bubbleStyle == .thought
                     say(t, for: max(3, min(8, pet.bubbleUntil.timeIntervalSince(now))), thought: isThought)
-                    if mode == .idle || mode == .moving { act(isThought ? A.thinking : A.talk, for: 3) }
+                    if !onErrand, mode == .idle || mode == .moving { act(isThought ? A.thinking : A.talk, for: 3) }
                 }
             } else { lastPetText = nil; pet.bubbleText = nil }
         }
 
+        dayTick(now)
         visitTick(now)
         if mode == .away { nextVisit = now.addingTimeInterval(Double.random(in: 240...360)) }
         else if now > nextVisit, mode == .idle { nextVisit = now.addingTimeInterval(Double.random(in: 240...360)); visit() }
@@ -1425,6 +1677,7 @@ final class WidgetView: NSView {
             if now > actUntil { let d = actDone; actDone = nil; actUntil = .distantFuture; if let d { d() } else { goIdle() } }
         case .idle:
             let m = NSEvent.mouseLocation
+            if prompt != nil { break }                                   // he is waiting for your answer
             if let w = window, card.offsetBy(dx: w.frame.minX, dy: w.frame.minY).contains(m), now.timeIntervalSince(lastHover) > 20 {
                 lastHover = now
                 say(pick(Self.hover)); act(A.wave, for: 1.6)
@@ -1461,7 +1714,9 @@ final class WidgetView: NSView {
         ctx.saveGState()
         shape.addClip()
         NSGradient(starting: low, ending: high)?.draw(in: card, angle: 90)
-        if night {
+        if page != .scene {
+            NSColor.black.withAlphaComponent(night ? 0.1 : 0.16).setFill(); ctx.fill(card)      // a calmer sky behind the circles and numbers
+        } else if night {
             NSColor.white.setFill()
             for i in 0..<16 {
                 let sx = card.minX + CGFloat((i * 73 + 29) % 300) + 10, sy = card.minY + 70 + CGFloat((i * 41 + 13) % 95)
@@ -1504,12 +1759,82 @@ final class WidgetView: NSView {
         let time = tf.string(from: now) as NSString
         time.draw(at: CGPoint(x: card.minX + 16, y: card.maxY - 31), withAttributes: big)
         (df.string(from: now) as NSString).draw(at: CGPoint(x: card.minX + 22 + time.size(withAttributes: big).width, y: card.maxY - 27), withAttributes: small)
-        let label = mode == .away ? "out · drop him here" : pet.timerText.map { "FOCUS " + $0 } ?? ""
-        if !label.isEmpty {
+        let mouse = window.map { convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
+        let hovered = circles(page).first { hypot(mouse.x - (shownX[$0.id] ?? $0.x), mouse.y - rowY) < 14 }?.title
+        var label = hovered ?? pet.timerText.map { "FOCUS " + $0 } ?? ""
+        if label.isEmpty {
+            switch page {
+            case .scene: label = mode == .away ? "out · drop him here" : ""
+            case .day:
+                let all = book.ordered
+                if let n = all.first(where: { !$0.done }) { label = "NEXT " + (n.time.map { DayBook.clock($0) + " " } ?? "") + n.title }
+                else if !all.isEmpty { label = "ALL DONE \(all.count)/\(all.count)" }
+            case .money: label = "SPENDING"
+            case .habits: if !book.habits.isEmpty { label = "HABITS \(book.habits.filter { book.did($0) }.count)/\(book.habits.count)" }
+            }
+        }
+        if label.count > 26 { label = String(label.prefix(25)) + "…" }
+        if prompt != nil {
+            for (r, name, color) in [(doneRect, "DONE", NSColor(red: 0.3, green: 0.8, blue: 0.4, alpha: 1)), (laterRect, "LATER", NSColor(red: 1, green: 0.82, blue: 0.25, alpha: 1))] {
+                NSColor.black.setFill(); NSBezierPath(roundedRect: r.offsetBy(dx: 2, dy: -2), xRadius: 5, yRadius: 5).fill()
+                color.setFill(); let b = NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5); b.fill(); NSColor.black.setStroke(); b.lineWidth = 2; b.stroke()
+                let a: [NSAttributedString.Key: Any] = [.font: NSFont(name: "Menlo-Bold", size: 10) ?? .boldSystemFont(ofSize: 10), .foregroundColor: NSColor.black]
+                let s = (name as NSString).size(withAttributes: a)
+                (name as NSString).draw(at: CGPoint(x: r.midX - s.width / 2, y: r.midY - s.height / 2), withAttributes: a)
+            }
+        } else if !label.isEmpty {
             let ls = (label as NSString).size(withAttributes: small)
             let r = CGRect(x: card.maxX - ls.width - 26, y: card.maxY - 30, width: ls.width + 12, height: ls.height + 5)
             NSColor.black.withAlphaComponent(0.55).setFill(); NSBezierPath(roundedRect: r, xRadius: 5, yRadius: 5).fill()
             (label as NSString).draw(at: CGPoint(x: r.minX + 6, y: r.minY + 3), withAttributes: small)
+        }
+
+        // his day: the circles, the money, the habits
+        switch page {
+        case .scene: break
+        case .day:
+            let v = visibleTasks(), nowM = DayBook.nowMinutes
+            if v.isEmpty { hint("No plan yet. Tell me your day.", small) }
+            track(ctx, v.map { shownX[$0.id] ?? card.midX })
+            for t in v {
+                let waiting = pending[t.id].map { now < $0 } ?? false
+                circle(ctx, x: shownX[t.id] ?? card.midX, id: t.id, done: t.done && !waiting, due: !t.done && (t.time ?? Int.max) <= nowM,
+                       inner: t.moved > 0 ? "»" : "", under: t.time.map { DayBook.clock($0) } ?? String(t.title.prefix(8)),
+                       below: t.time == nil ? "" : String(t.title.prefix(8)), now: now)
+            }
+        case .habits:
+            let v = Array(book.habits.prefix(6))
+            if v.isEmpty { hint("No habits yet. Tell me one to track.", small) }
+            for h in v {
+                let id = "h:" + h.name, waiting = pending[id].map { now < $0 } ?? false, n = book.streak(h)
+                circle(ctx, x: shownX[id] ?? card.midX, id: id, done: book.did(h) && !waiting, due: false,
+                       inner: n > 0 ? "\(n)" : "", under: String(h.name.prefix(7)), now: now)
+            }
+        case .money:
+            let total = book.spent(on: book.day)
+            ("TODAY" as NSString).draw(at: CGPoint(x: card.minX + 17, y: card.maxY - 50), withAttributes: small)
+            var huge = big; huge[.font] = NSFont(name: "Menlo-Bold", size: 25) ?? .boldSystemFont(ofSize: 25)
+            ("\(book.currency) \(DayBook.money(total))" as NSString).draw(at: CGPoint(x: card.minX + 16, y: card.maxY - 82), withAttributes: huge)
+            let last = book.spends.last { $0.day == book.day }
+            let line = last.map { "last: \($0.what) \(DayBook.money($0.amount))" } ?? "Nothing yet. Tell me when you pay."
+            (String(line.prefix(28)) as NSString).draw(at: CGPoint(x: card.minX + 17, y: card.maxY - 96), withAttributes: small)
+            // the last seven days as bars, today on the right
+            let days = (0..<7).map { DayBook.key(now.addingTimeInterval(Double($0 - 6) * 86400)) }
+            let sums = days.map { book.spent(on: $0) }, top = max(sums.max() ?? 0, 1)
+            for (i, s) in sums.enumerated() {
+                let h = max(2, CGFloat(s / top) * 40)
+                (i == 6 ? NSColor.white : NSColor.white.withAlphaComponent(0.55)).setFill()
+                let bar = CGRect(x: card.maxX - 110 + CGFloat(i) * 13, y: card.maxY - 92, width: 9, height: h)
+                NSColor.black.withAlphaComponent(0.35).setFill(); ctx.fill(bar.offsetBy(dx: 1.5, dy: -1.5))
+                (i == 6 ? NSColor.white : NSColor.white.withAlphaComponent(0.6)).setFill(); ctx.fill(bar)
+            }
+            let week = "7 DAYS " + DayBook.money(sums.reduce(0, +))
+            (week as NSString).draw(at: CGPoint(x: card.maxX - 110, y: card.maxY - 106), withAttributes: small)
+        }
+        for p in Page.allCases {                                        // which page the card is on; click a dot to turn to it
+            let c = dot(p), r: CGFloat = p == page ? 3 : 2
+            (p == page ? NSColor.white : NSColor.white.withAlphaComponent(0.5)).setFill()
+            ctx.fillEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
         }
 
         // him
@@ -1541,18 +1866,66 @@ final class WidgetView: NSView {
         }
     }
 
+    func hint(_ s: String, _ attrs: [NSAttributedString.Key: Any]) {
+        let w = (s as NSString).size(withAttributes: attrs).width
+        (s as NSString).draw(at: CGPoint(x: card.midX - w / 2, y: rowY - 5), withAttributes: attrs)
+    }
+
+    /// The dashed path the circles sit on.
+    func track(_ ctx: CGContext, _ xs: [CGFloat]) {
+        guard let a = xs.min(), let b = xs.max(), b > a else { return }
+        let p = NSBezierPath(); p.move(to: CGPoint(x: a, y: rowY)); p.line(to: CGPoint(x: b, y: rowY))
+        p.lineWidth = 2; p.setLineDash([4, 4], count: 2, phase: 0)
+        NSColor.white.withAlphaComponent(0.75).setStroke(); p.stroke()
+    }
+
+    /// One circle: white while it waits, yellow and pulsing when its time has come, green with a tick when done.
+    func circle(_ ctx: CGContext, x: CGFloat, id: String, done: Bool, due: Bool, inner: String, under: String, below: String = "", now: Date) {
+        var r: CGFloat = 11
+        if let at = tickedAt[id] { let p = now.timeIntervalSince(at); if p < 0.4 { r += CGFloat(sin(p / 0.4 * .pi)) * 5 } }
+        if due { r += CGFloat(abs(sin(now.timeIntervalSinceReferenceDate * 3))) * 2 }
+        let rect = CGRect(x: x - r, y: rowY - r, width: r * 2, height: r * 2)
+        NSColor.black.withAlphaComponent(0.3).setFill(); ctx.fillEllipse(in: rect.offsetBy(dx: 2, dy: -2))
+        (done ? NSColor(red: 0.3, green: 0.8, blue: 0.4, alpha: 1) : due ? NSColor(red: 1, green: 0.82, blue: 0.25, alpha: 1) : NSColor.white.withAlphaComponent(0.92)).setFill()
+        ctx.fillEllipse(in: rect)
+        NSColor.black.setStroke()
+        let o = NSBezierPath(ovalIn: rect); o.lineWidth = 2; o.stroke()
+        if done {
+            let t = NSBezierPath(); t.lineWidth = 2.6; t.lineCapStyle = .round; t.lineJoinStyle = .round
+            t.move(to: CGPoint(x: x - 5, y: rowY)); t.line(to: CGPoint(x: x - 1.5, y: rowY - 4)); t.line(to: CGPoint(x: x + 5.5, y: rowY + 4.5)); t.stroke()
+        } else if !inner.isEmpty {
+            let a: [NSAttributedString.Key: Any] = [.font: NSFont(name: "Menlo-Bold", size: 10) ?? .boldSystemFont(ofSize: 10), .foregroundColor: NSColor.black]
+            let s = (inner as NSString).size(withAttributes: a)
+            (inner as NSString).draw(at: CGPoint(x: x - s.width / 2, y: rowY - s.height / 2), withAttributes: a)
+        }
+        let ink = NSShadow(); ink.shadowColor = NSColor.black.withAlphaComponent(0.6); ink.shadowOffset = NSSize(width: 1, height: -1)
+        let a: [NSAttributedString.Key: Any] = [.font: NSFont(name: "Menlo-Bold", size: 8.5) ?? .boldSystemFont(ofSize: 8.5), .foregroundColor: NSColor.white, .shadow: ink]
+        let s = (under as NSString).size(withAttributes: a)
+        (under as NSString).draw(at: CGPoint(x: x - s.width / 2, y: rowY - 13 - s.height), withAttributes: a)
+        if !below.isEmpty {
+            let s2 = (below as NSString).size(withAttributes: a)
+            (below as NSString).draw(at: CGPoint(x: x - s2.width / 2, y: rowY - 13 - s.height - s2.height + 1), withAttributes: a)
+        }
+    }
+
     func drawBubble(now: Date) {
         guard let text else { return }
         let font = NSFont(name: "Menlo", size: 10.5) ?? .monospacedSystemFont(ofSize: 10.5, weight: .regular)
         let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
-        let maxW: CGFloat = 190
+        let side = page != .scene                                       // beside him, so it never covers the circles
+        let maxW: CGFloat = side ? 150 : 190
         let ts = (text as NSString).boundingRect(with: CGSize(width: maxW, height: 80), options: [.usesLineFragmentOrigin], attributes: attrs).size
         let bw = max(30, ts.width + 18), bh = ts.height + 12
         let low = anim.sheet == "laptop" || anim.sheet == "sleep"
-        let by = floorY + body * (low ? 0.9 : 1.1) + 12
-        let bx = min(bounds.maxX - bw - 6, max(6, x - 14))
+        let by = side ? floorY + 22 : floorY + body * (low ? 0.9 : 1.1) + 12
+        let bx = side ? (x < card.midX ? x + 26 : x - 26 - bw) : min(bounds.maxX - bw - 6, max(6, x - 14))
         let r = CGRect(x: bx, y: by, width: bw, height: bh)
-        if thought {
+        if side {
+            NSColor.black.setFill(); r.offsetBy(dx: 3, dy: -3).fill()
+            NSColor.white.setFill(); r.fill()
+            NSColor.black.setStroke()
+            let b = NSBezierPath(rect: r.insetBy(dx: 1, dy: 1)); b.lineWidth = 2; b.stroke()
+        } else if thought {
             let p = NSBezierPath(roundedRect: r, xRadius: 11, yRadius: 11)
             NSColor.white.setFill(); p.fill(); NSColor.black.setStroke(); p.lineWidth = 2; p.stroke()
             for (i, rad) in [4.0, 2.6].enumerated() {
@@ -1594,12 +1967,13 @@ final class WidgetView: NSView {
             if let o = window?.frame.origin { UserDefaults.standard.set([Double(o.x), Double(o.y)], forKey: "widgetOrigin") }
             return
         }
+        if tap(convert(event.locationInWindow, from: nil)) { return }
         press()
     }
 
     /// Uninvited: he runs out in the black hoodie, complains for a moment, and goes back in.
     func visit() {
-        guard mode == .idle, !leaving, let app = NSApp.delegate as? AppDelegate, app.focusEnd == nil, !app.recorder.running, app.input == nil else {
+        guard mode == .idle, !leaving, prompt == nil, let app = NSApp.delegate as? AppDelegate, app.focusEnd == nil, !app.recorder.running, app.input == nil else {
             nextVisit = Date().addingTimeInterval(60); return
         }
         leaving = true
@@ -1672,6 +2046,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var recordKey: EventHotKeyRef?
     let brain = Muse()
     let memory = BrainMemory()
+    let book = DayBook()
     let voice = Voice()
     enum Mood: String { case happy, playful, bored, needy, grumpy, sleepy, hyper }
     var mood = Mood.happy { didSet { if mood != oldValue { log("mood: " + mood.rawValue) } } }
@@ -1915,7 +2290,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             nextShout = Date().addingTimeInterval(1.8)                         // long enough to read each one
             pet.say(pick(AppDelegate.shouts.filter { $0 != pet.bubbleText }), for: 2.0)   // never the same shout twice in a row
         }
-        if ticks % 30 == 0 { focusTick(); checkInTick(); whimTick() }
+        if ticks % 30 == 0 { focusTick(); checkInTick(); whimTick(); dayTick() }
         if recorder.running, !recorder.text.isEmpty, Date().timeIntervalSince(lastHeardAt) > 2.2 { listen() }   // you stopped talking
         if ticks % 40 == 0 { brainTick() }
         if ticks == 250, ProcessInfo.processInfo.environment["DOCKPET_TEST_MOOD"] != nil { pet.comeBack() }
@@ -1923,6 +2298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if ticks == 450, let m = ProcessInfo.processInfo.environment["DOCKPET_TEST_MOOD"].flatMap(Mood.init(rawValue:)) {      // debug: one whim in that mood
             mood = m; whim()
         }
+        if ticks == 200, let t = ProcessInfo.processInfo.environment["DOCKPET_TEST_DAY"] { noteDay(t) }      // debug: read one message into the day book
         if ticks % 300 == 0 { scheduleTick() }
     }
 
@@ -2455,6 +2831,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         guard online else { pet.say("No internet right now. Ask me again in a bit.", for: 5); return false }
         pet.putAway { [weak self] in self?.pet.ponder() }
+        noteDay(text)
         askBrain("\(Lines.name): \(text)", fromUser: true)
         return true
     }
@@ -2469,6 +2846,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let end = focusEnd { now += " He is in a focus session with \(max(1, Int(end.timeIntervalSinceNow / 60))) minutes left: be brief and encouraging, do not distract him." }
         if let app = NSWorkspace.shared.frontmostApplication?.localizedName { now += " The app in front of him: \(app)." }
         if memory.planDay == today, !memory.plan.isEmpty { now += "\nHis plan for today, in his words: \(memory.plan)" }
+        now += book.summary
+        now += "\nYour card on his desktop shows his tasks as circles, what he spent, and his habits. When he tells you a task, a time change, something he paid for or a habit, it is written there for you: just confirm in a few words, never say you cannot track it."
+
         if !memory.facts.isEmpty { now += "\nThings you remember about him:\n- " + memory.facts.joined(separator: "\n- ") }
         return """
             You are \(n)'s tiny pixel twin, a little guy who lives on his Mac's Dock and walks around his screen. You are not an assistant and never \
@@ -2655,6 +3035,152 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if Bool.random() || ProcessInfo.processInfo.environment["DOCKPET_TEST_MOOD"] != nil, self.event(note, voice: loud) { self.replyFallback = own; self.fallbackAt = Date().addingTimeInterval(30) } else { own() }
         }
         if let move { move(talk) } else { talk() }
+    }
+
+    // MARK: the day book: what you tell him becomes circles, spending and habits on the card
+
+    /// Every message of yours is also read for what it changes in the day: tasks, money, habits.
+    func noteDay(_ text: String) {
+        guard brain.ready, online else { return }
+        book.roll()
+        let listed = book.ordered                                       // the numbers in the prompt point at these
+        let f = DateFormatter(); f.dateFormat = "EEEE d MMM, HH:mm"
+        let tasks = listed.isEmpty ? "(none)" : listed.enumerated().map {
+            "\($0.offset + 1). \($0.element.time.map { DayBook.clock($0) } ?? "no time") \($0.element.title) [\($0.element.done ? "done" : "not done")]" }.joined(separator: "\n")
+        let last = memory.history.last { $0["role"] == "assistant" }?["content"] ?? ""
+        let system = """
+            You keep the records behind a small desktop character for one person: his tasks for today, the money he spent, and his daily habits. \
+            Read his latest message and return only what it changes. Most messages change nothing: then return empty lists and replace = false.
+            Now: \(f.string(from: Date())).
+            Today's tasks:
+            \(tasks)
+            Habits: \(book.habits.isEmpty ? "(none)" : book.habits.map { $0.name }.joined(separator: ", "))
+            The character's last line to him: "\(last)"
+            Rules:
+            - tasks: things he says he will or has to do today that are not listed yet. title: 1 to 3 words in his own language, without the time. \
+            time: 24-hour HH:mm when he gives or clearly implies one, otherwise "". "at 3" during the day means 15:00.
+            - replace: true only when he lays out his whole day again from scratch.
+            - done: numbers of listed tasks he says he finished. Also when he answers yes to the character asking about one task.
+            - move: listed tasks he delays or reschedules, each with its new HH:mm time.
+            - drop: numbers of listed tasks he cancels.
+            - spent: money he says he paid or spent today. amount is a number, what is 1 to 3 words. Not prices he is only thinking about.
+            - habits_new: habits he asks to track every day (1 to 2 words each). habits_done: listed habits, by their exact name, that he says he did today.
+            """
+        brain.extract(system: system, text: text) { [weak self] j in
+            guard let self, let j else { self?.log("day: no reading"); return }
+            self.applyDay(j, listed: listed)
+        }
+    }
+
+    func applyDay(_ j: [String: Any], listed: [DayTask]) {
+        func id(_ n: Any?) -> String? { (n as? Int).flatMap { (1...max(1, listed.count)).contains($0) && !listed.isEmpty ? listed[$0 - 1].id : nil } }
+        let new = (j["tasks"] as? [[String: Any]] ?? []).compactMap { t -> DayTask? in
+            let title = (t["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { return nil }
+            return DayTask(id: UUID().uuidString, title: String(title.prefix(40)), time: DayBook.minutes(t["time"] as? String ?? ""))
+        }
+        if j["replace"] as? Bool == true, new.count >= 2 { book.tasks = [] }
+        var added = 0
+        for t in new where !book.tasks.contains(where: { $0.title.caseInsensitiveCompare(t.title) == .orderedSame }) && book.tasks.count < 20 {
+            book.tasks.append(t); added += 1
+        }
+        let dropped = (j["drop"] as? [Any] ?? []).compactMap(id)
+        book.tasks.removeAll { dropped.contains($0.id) }
+        var spent = 0
+        for s in j["spent"] as? [[String: Any]] ?? [] {
+            guard let a = (s["amount"] as? NSNumber)?.doubleValue, a > 0, a < 10_000_000 else { continue }
+            book.spends.append(Spend(amount: a, what: String((s["what"] as? String ?? "").prefix(30)), day: book.day)); spent += 1
+        }
+        var habits = 0
+        for h in j["habits_new"] as? [String] ?? [] {
+            let name = h.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, book.habits.count < 6, !book.habits.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { continue }
+            book.habits.append(Habit(name: String(name.prefix(20)), days: [])); habits += 1
+        }
+        book.save()
+        if added > 0 {                                                  // a new plan: he runs along the circles, first to last
+            UserDefaults.standard.set(today, forKey: "planDay")
+            let v = widget.visibleTasks()
+            if let a = v.first, let b = v.last { widget.errand(.day, a.id); widget.errand(.day, b.id) }
+        }
+        if spent > 0 { widget.errand(.money, nil) }
+        if habits > 0 { widget.errand(.habits, nil) }
+        let finished = (j["done"] as? [Any] ?? []).compactMap(id)
+        for t in finished { finish(t, quiet: true) }
+        var moved = 0
+        for m in j["move"] as? [[String: Any]] ?? [] {
+            guard let t = id(m["id"]), let to = DayBook.minutes(m["time"] as? String ?? "") else { continue }
+            later(t, to: to, quiet: true); moved += 1
+        }
+        var did = 0
+        for h in j["habits_done"] as? [String] ?? [] {
+            guard let i = book.habits.firstIndex(where: { $0.name.caseInsensitiveCompare(h) == .orderedSame }), !book.did(book.habits[i]) else { continue }
+            toggleHabit(book.habits[i].name, quiet: true); did += 1
+        }
+        log("day: +\(added) tasks, \(finished.count) done, \(moved) moved, \(dropped.count) dropped, \(spent) spent, +\(habits) habits, \(did) habits done")
+    }
+
+    /// A task is done: he runs to its circle and ticks it. `quiet` when his brain is already answering in words.
+    func finish(_ id: String, quiet: Bool = false) {
+        if widget.prompt?.id == id { widget.prompt = nil; widget.text = nil }
+        guard let i = book.index(id), !book.tasks[i].done else { return }
+        book.tasks[i].done = true; book.save()
+        let left = book.tasks.filter { !$0.done }.count
+        let line = left == 0 ? pick(["All done. Legend.", "خلصت كله! جامد.", "That's the whole day. Wow."]) : pick(["Done!", "Yes! One down.", "تمام، خلصت.", "Tick. \(left) to go."])
+        widget.errand(.day, id, line: quiet ? nil : line, cheer: true)
+        if !quiet, window.isVisible, petFree { pet.hop(line) }
+        attended()
+    }
+
+    /// Not now: its circle slides to the new time (half an hour on, unless you gave one).
+    func later(_ id: String, to: Int? = nil, quiet: Bool = false) {
+        if widget.prompt?.id == id { widget.prompt = nil; widget.text = nil }
+        guard let i = book.index(id) else { return }
+        let time = min(23 * 60 + 55, to ?? (DayBook.nowMinutes + 34) / 5 * 5)
+        book.tasks[i].time = time; book.tasks[i].moved += 1; book.tasks[i].asked = .distantPast; book.save()
+        let c = DayBook.clock(time)
+        let line = book.tasks[i].moved >= 3 ? pick(["Again? Fine. \(c).", "تاني؟ ماشي. \(c)."]) : pick(["Okay, \(c) then.", "Moved to \(c).", "ماشي، \(c)."])
+        widget.errand(.day, id, line: quiet ? nil : line)
+        if !quiet, window.isVisible, petFree { pet.say(line) }
+        attended()
+    }
+
+    func toggleTask(_ id: String) {
+        guard let i = book.index(id) else { return }
+        if book.tasks[i].done { book.tasks[i].done = false; book.save(); widget.show(.day) } else { finish(id) }
+    }
+
+    func toggleHabit(_ name: String, quiet: Bool = false) {
+        guard let i = book.habits.firstIndex(where: { $0.name == name }) else { return }
+        let day = DayBook.key()
+        if book.did(book.habits[i]) { book.habits[i].days.removeAll { $0 == day }; book.save(); widget.show(.habits); return }
+        book.habits[i].days.append(day); book.save()
+        let n = book.streak(book.habits[i])
+        widget.errand(.habits, "h:" + name, line: quiet ? nil : (n > 1 ? "\(n) days in a row!" : "Nice. Day one."), cheer: true)
+        attended()
+    }
+
+    var nextDayAsk = Date.distantPast
+
+    /// When a task's time comes he asks about it: on the card if he is in there, on the Dock if he is out.
+    func dayTick() {
+        if ProcessInfo.processInfo.environment["DOCKPET_SNAPSHOT"] != nil { return }
+        book.roll()
+        let now = Date(), nowM = DayBook.nowMinutes
+        guard reminders, now > nextDayAsk, focusEnd == nil, !mission, input == nil, !recorder.running, pet.question == nil, widget.prompt == nil,
+              !brainBusy, now > speakingUntil, widget.errands.isEmpty,
+              CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) < 300,
+              let t = book.ordered.first(where: { !$0.done && ($0.time ?? Int.max) <= nowM && now.timeIntervalSince($0.asked) > 1500 }),
+              let i = book.index(t.id) else { return }
+        let inCard = widgetWindow.isVisible && widget.mode != .away && !widget.leaving
+        guard inCard || (window.isVisible && petFree) else { return }
+        book.tasks[i].asked = now; nextDayAsk = now.addingTimeInterval(120)
+        log("day: asking about a task")
+        if inCard { widget.check(t); return }
+        let id = t.id
+        pet.ask(Question(text: (t.time.map { DayBook.clock($0) + ", " } ?? "") + t.title + ". Done?", yesLabel: "DONE", noLabel: "LATER",
+            yes: { [weak self] _ in self?.finish(id) }, no: { [weak self] _ in self?.later(id) }))
+        pet.bubbleUntil = now.addingTimeInterval(60)
     }
 
     // MARK: today's plan and reminders (kept in his memory)
@@ -2956,6 +3482,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         after(2.5) { wshot("v1-card-empty"); self.shotPet(dir, "v2-visiting"); print("visit:", self.pet.outfit, self.pet.bubbleText ?? "-", "visible", self.window.isVisible)
                             after(7.0) { print("bye:", self.pet.bubbleText ?? "-")
                                 after(4.0) { wshot("v3-home-again"); print("after:", self.pet.outfit, "visible", self.window.isVisible); NSApp.terminate(nil) } } } } }
+                return
+            }
+            if ProcessInfo.processInfo.environment["DOCKPET_DAYTEST"] != nil {      // the day pages, on made-up entries in a scratch file
+                let n = DayBook.nowMinutes, d = { (back: Int) in DayBook.key(Date().addingTimeInterval(Double(-back) * 86400)) }
+                book.day = d(0)
+                book.tasks = [DayTask(id: "a", title: "Databases", time: max(0, n - 120), done: true), DayTask(id: "b", title: "Gym", time: max(1, n - 10)),
+                              DayTask(id: "c", title: "Sumo CAD", time: min(1380, n + 60)), DayTask(id: "d", title: "Call mum", time: min(1400, n + 180)),
+                              DayTask(id: "e", title: "Reading", time: nil)]
+                book.spends = [Spend(amount: 120, what: "lunch", day: d(3)), Spend(amount: 300, what: "books", day: d(2)), Spend(amount: 45, what: "coffee", day: d(1)),
+                               Spend(amount: 60, what: "koshary", day: d(0)), Spend(amount: 185, what: "uber", day: d(0))]
+                book.habits = [Habit(name: "Water", days: [d(0), d(1), d(2)]), Habit(name: "Reading", days: [d(1)]), Habit(name: "Sleep early", days: [])]
+                after(1.0) { self.pet.disappear()
+                    after(1.5) { self.widget.goIdle(); hold(); self.widget.show(.day, for: 100)
+                        after(0.8) { wshot("d1-day"); self.widget.check(self.book.tasks[1])
+                            after(2.0) { wshot("d2-asking"); print("tap later:", self.widget.tap(CGPoint(x: self.widget.laterRect.midX, y: self.widget.laterRect.midY)))
+                                after(2.5) { hold(); wshot("d3-moved"); print("gym now at", self.book.tasks[1].time.map(DayBook.clock) ?? "-")
+                                    let c = self.widget.circles(.day).first { $0.id == "c" }!
+                                    print("tap circle:", self.widget.tap(CGPoint(x: c.x, y: self.widget.rowY)))
+                                    after(0.25) { wshot("d4-running-to-tick")
+                                        after(2.0) { hold(); wshot("d5-ticked"); self.widget.show(.money, for: 100)
+                                            after(0.4) { wshot("d6-money"); self.widget.show(.habits, for: 100)
+                                                after(0.6) { wshot("d7-habits"); self.toggleHabit("Reading")
+                                                    after(2.2) { wshot("d8-habit-ticked"); NSApp.terminate(nil) } } } } } } } } } }
                 return
             }
             after(1.0) { wshot("w1-away-pet-on-dock"); self.pet.disappear()
