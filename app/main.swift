@@ -800,6 +800,19 @@ final class PetView: NSView {
 
 final class KeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    /// The app has no Edit menu, so Command+V and friends are handed to the text box here.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if flags == .command || flags == [.command, .shift] {
+            let table: [String: Selector] = ["v": #selector(NSText.paste(_:)), "c": #selector(NSText.copy(_:)), "x": #selector(NSText.cut(_:)),
+                                             "a": #selector(NSText.selectAll(_:)), "z": Selector((flags.contains(.shift) ? "redo:" : "undo:"))]
+            if let key = event.charactersIgnoringModifiers?.lowercased(), let sel = table[key], NSApp.sendAction(sel, to: nil, from: self) { return true }
+            // the same keys on an Arabic layout, by their position on the keyboard
+            let byCode: [UInt16: Selector] = [9: #selector(NSText.paste(_:)), 8: #selector(NSText.copy(_:)), 7: #selector(NSText.cut(_:)), 0: #selector(NSText.selectAll(_:))]
+            if let sel = byCode[event.keyCode], NSApp.sendAction(sel, to: nil, from: self) { return true }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 final class InputPanel: NSObject, NSTextFieldDelegate, NSWindowDelegate {
@@ -1350,6 +1363,8 @@ final class WidgetView: NSView {
     var nextVisit = Date().addingTimeInterval(Double.random(in: 240...360))   // he comes out by himself about every 5 minutes
     var visitEnd: Date?
     var visitBye = false
+    var visitSulk = true                       // out to complain (hoodie), or only out to say something
+    static let visitHome = ["Okay, back in the card.", "I'll be in the card.", "Call me if you need me.", "راجع الكارت."]
     static let visit = ["So you won't get me out of there?", "Don't you wanna talk to me?", "Hello? I've been in that card for ages.",
                         "You forgot about me, didn't you.", "بقولك إيه... مش هتطلعني؟", "Like... am I a wallpaper to you?",
                         "See, I just wanted to say hi.", "Nobody clicks the card anymore..."]
@@ -1653,7 +1668,10 @@ final class WidgetView: NSView {
 
         // Anything the app wants him to say while he is in here comes out here; questions and long answers bring him out.
         if !onDock, mode != .away, !leaving {
-            if pet.question != nil || (pet.bubbleText ?? "").count > 80 { pet.emerge() }
+            if pet.question != nil || (pet.bubbleText ?? "").count > 80 {      // he steps out to say it, then goes home by himself
+                pet.emerge(); pet.touched = false
+                visitEnd = max(now.addingTimeInterval(10), pet.bubbleUntil.addingTimeInterval(3)); visitBye = false; visitSulk = false
+            }
             else if let t = pet.bubbleText, now < pet.bubbleUntil {
                 if t != lastPetText {
                     lastPetText = t
@@ -1987,7 +2005,7 @@ final class WidgetView: NSView {
             pet.followYou(near: true)
             pet.window?.orderFrontRegardless(); pet.poofAt = Date()
             pet.say(pick(Self.visit), for: 7)
-            self.visitEnd = Date().addingTimeInterval(8); self.visitBye = false
+            self.visitEnd = Date().addingTimeInterval(8); self.visitBye = false; self.visitSulk = true
         }
     }
 
@@ -1998,8 +2016,12 @@ final class WidgetView: NSView {
             pet.touched = false; visitBye = false
             visitEnd = now.addingTimeInterval(6); return
         }
-        if pet.question != nil || pet.dragging || pet.state == .held { visitEnd = max(end, now.addingTimeInterval(3)); return }
-        if now > end, !visitBye { visitBye = true; pet.say(pick(Self.visitBye), for: 2.5) }
+        let app = NSApp.delegate as? AppDelegate
+        let talking = app.map { $0.input != nil || $0.recorder.running || $0.brainBusy || now < $0.speakingUntil || $0.mission || $0.focusEnd != nil } ?? false
+        if pet.question != nil || pet.dragging || pet.state == .held || talking {
+            visitEnd = max(end, now.addingTimeInterval(4)); visitBye = false; return
+        }
+        if now > end, !visitBye { visitBye = true; pet.say(pick(visitSulk ? Self.visitBye : Self.visitHome), for: 2.5) }
         if now > end.addingTimeInterval(2.5) {
             visitEnd = nil
             pet.outfit = .jacket; pet.sadUntil = .distantPast; pet.goIdle(think: 5)
@@ -3505,6 +3527,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                             after(0.4) { wshot("d6-money"); self.widget.show(.habits, for: 100)
                                                 after(0.6) { wshot("d7-habits"); self.toggleHabit("Reading")
                                                     after(2.2) { wshot("d8-habit-ticked"); NSApp.terminate(nil) } } } } } } } } } }
+                return
+            }
+            if ProcessInfo.processInfo.environment["DOCKPET_EMERGE"] != nil {       // out to say a long line, then home by himself; and paste into his text box
+                after(1.0) { self.pet.disappear()
+                    after(1.5) { self.widget.goIdle(); hold()
+                        self.pet.say("This is one of those long answers that does not fit inside the card, so he has to step out onto the Dock to say all of it.", for: 5)
+                        after(1.0) { print("out:", self.window.isVisible, "mode", self.widget.mode)
+                            after(16.0) { print("home again:", !self.window.isVisible, "mode", self.widget.mode)
+                                let old = NSPasteboard.general.string(forType: .string)
+                                NSPasteboard.general.clearContents(); NSPasteboard.general.setString("gym at 6, then reading", forType: .string)
+                                self.openPanel("TEST", width: 400) { _ in }
+                                after(0.6) {
+                                    if let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: self.input?.panel.windowNumber ?? 0,
+                                                                 context: nil, characters: "v", charactersIgnoringModifiers: "v", isARepeat: false, keyCode: 9) {
+                                        print("paste handled:", self.input?.panel.performKeyEquivalent(with: ev) ?? false, "field:", self.input?.field.stringValue ?? "-") }
+                                    NSPasteboard.general.clearContents(); if let old { NSPasteboard.general.setString(old, forType: .string) }
+                                    NSApp.terminate(nil) } } } } }
                 return
             }
             after(1.0) { wshot("w1-away-pet-on-dock"); self.pet.disappear()
