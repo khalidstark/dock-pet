@@ -1353,7 +1353,7 @@ final class FocusSettings: NSObject {
 /// (the one in the card goes to sleep); click it again and he goes back in.
 final class WidgetView: NSView {
     unowned let pet: PetView
-    let card = CGRect(x: 150, y: 14, width: 320, height: 320)
+    let card = CGRect(x: 150, y: 14, width: 650, height: 180)
     let body: CGFloat = 60
     var floorY: CGFloat { card.minY + 20 }
 
@@ -1369,7 +1369,7 @@ final class WidgetView: NSView {
                         "You forgot about me, didn't you.", "بقولك إيه... مش هتطلعني؟", "Like... am I a wallpaper to you?",
                         "See, I just wanted to say hi.", "Nobody clicks the card anymore..."]
     static let visitBye = ["Fine. Back in I go.", "Okay. I'll be in the card. Alone.", "Whatever. Call me.", "ماشي. أنا راجع."]
-    var x: CGFloat = 310
+    var x: CGFloat = 475
     var facingLeft = false
     var anim = A.idle
     var frameF: Double = 0
@@ -1415,37 +1415,35 @@ final class WidgetView: NSView {
 
     func visibleTasks() -> [DayTask] {
         let all = book.ordered
-        guard all.count > 18 else { return all }
+        guard all.count > 11 else { return all }
         let first = all.firstIndex { !$0.done } ?? all.count - 1
-        let start = max(0, min(first - 1, all.count - 18))
-        return Array(all[start..<start + 18])
+        let start = max(0, min(first - 1, all.count - 11))
+        return Array(all[start..<start + 11])
     }
 
     func slots(_ n: Int) -> [CGFloat] {
         guard n > 0 else { return [] }
-        let gap: CGFloat = n > 1 ? min(52, 260 / CGFloat(n - 1)) : 0
+        let gap: CGFloat = n > 1 ? min(58, (card.width - 70) / CGFloat(n - 1)) : 0
         let x0 = card.midX - gap * CGFloat(n - 1) / 2
         return (0..<n).map { x0 + gap * CGFloat($0) }
     }
 
-    /// Where every circle of a page sits: tasks in rows of six, habits as a list in two columns of eight.
+    /// Where every circle of a page sits: tasks along one row, habits as a list in five columns of three.
     func circles(_ p: Page) -> [(id: String, x: CGFloat, y: CGFloat, title: String)] {
         switch p {
         case .day:
             let v = visibleTasks()
             var out: [(id: String, x: CGFloat, y: CGFloat, title: String)] = []
             for (i, t) in v.enumerated() {
-                let row = i / 6, inRow = min(6, v.count - row * 6)
-                let ty: CGFloat = rowY - CGFloat(row) * 50
                 let clock: String = t.time.map { DayBook.clock($0) + " " } ?? ""
-                out.append((id: t.id, x: slots(inRow)[i % 6], y: ty, title: clock + t.title))
+                out.append((id: t.id, x: slots(v.count)[i], y: rowY, title: clock + t.title))
             }
             return out
         case .habits:
             var out: [(id: String, x: CGFloat, y: CGFloat, title: String)] = []
-            for (i, h) in book.habits.prefix(16).enumerated() {
-                let hx: CGFloat = card.minX + 26 + CGFloat(i / 8) * 150
-                let hy: CGFloat = rowY + 8 - CGFloat(i % 8) * 23
+            for (i, h) in book.habits.prefix(15).enumerated() {
+                let hx: CGFloat = card.minX + 26 + CGFloat(i / 3) * 124
+                let hy: CGFloat = rowY + 12 - CGFloat(i % 3) * 23
                 out.append((id: "h:" + h.name, x: hx, y: hy, title: h.name))
             }
             return out
@@ -1522,7 +1520,7 @@ final class WidgetView: NSView {
         for pg in Page.allCases where hypot(p.x - dot(pg).x, p.y - dot(pg).y) < 7 { show(pg, for: 60); return true }
         for c in circles(page) {
             let at = shownAt[c.id] ?? CGPoint(x: c.x, y: c.y)
-            let row = CGRect(x: at.x - 11, y: at.y - 11, width: 140, height: 22)              // a habit's whole line counts
+            let row = CGRect(x: at.x - 11, y: at.y - 11, width: 120, height: 22)              // a habit's whole line counts
             guard page == .habits ? row.contains(p) : hypot(p.x - at.x, p.y - at.y) < 15 else { continue }
             if page == .day { app.toggleTask(c.id) } else { app.toggleHabit(String(c.id.dropFirst(2))) }
             return true
@@ -1543,7 +1541,7 @@ final class WidgetView: NSView {
 
     init(pet: PetView) {
         self.pet = pet
-        super.init(frame: NSRect(x: 0, y: 0, width: 620, height: 348))
+        super.init(frame: NSRect(x: 0, y: 0, width: 950, height: 208))
     }
     required init?(coder: NSCoder) { fatalError() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -1756,8 +1754,8 @@ final class WidgetView: NSView {
             NSColor.black.withAlphaComponent(night ? 0.1 : 0.16).setFill(); ctx.fill(card)      // a calmer sky behind the circles and numbers
         } else if night {
             NSColor.white.setFill()
-            for i in 0..<16 {
-                let sx = card.minX + CGFloat((i * 73 + 29) % 300) + 10, sy = card.minY + 70 + CGFloat((i * 41 + 13) % 235)
+            for i in 0..<30 {
+                let sx = card.minX + CGFloat((i * 173 + 29) % 630) + 10, sy = card.minY + 70 + CGFloat((i * 41 + 13) % 95)
                 let tw = 0.45 + 0.55 * abs(sin(t * 1.3 + Double(i)))
                 ctx.setAlpha(CGFloat(tw)); ctx.fill(CGRect(x: sx, y: sy, width: 2, height: 2))
             }
@@ -1769,9 +1767,9 @@ final class WidgetView: NSView {
             NSColor(red: 1, green: 0.9, blue: 0.45, alpha: 1).setFill()
             ctx.fillEllipse(in: CGRect(x: card.maxX - 60, y: card.maxY - 76, width: 28, height: 28))
             NSColor.white.withAlphaComponent(0.85).setFill()
-            for (i, base) in [(0, CGFloat(40)), (1, CGFloat(190))] {                     // drifting clouds
-                let cx = card.minX + (base + CGFloat(t * (6 + Double(i) * 3))).truncatingRemainder(dividingBy: 380) - 40
-                let cy = card.maxY - 78 - CGFloat(i) * 20
+            for (i, base) in [(0, CGFloat(40)), (1, CGFloat(190)), (2, CGFloat(430))] {                     // drifting clouds
+                let cx = card.minX + (base + CGFloat(t * (6 + Double(i) * 3))).truncatingRemainder(dividingBy: card.width + 60) - 40
+                let cy = card.maxY - 78 - CGFloat(i % 2) * 20
                 for r in [CGRect(x: 0, y: 0, width: 34, height: 9), CGRect(x: 6, y: 6, width: 20, height: 8)] {
                     ctx.fill(r.offsetBy(dx: cx, dy: cy))
                 }
@@ -1833,9 +1831,7 @@ final class WidgetView: NSView {
         case .day:
             let v = visibleTasks(), nowM = DayBook.nowMinutes
             if v.isEmpty { hint("No plan yet. Tell me your day.", small) }
-            for row in 0...(max(0, v.count - 1) / 6) {
-                track(ctx, v[min(v.count, row * 6)..<min(v.count, row * 6 + 6)].map { shownAt[$0.id]?.x ?? card.midX }, y: rowY - CGFloat(row) * 50)
-            }
+            track(ctx, v.map { shownAt[$0.id]?.x ?? card.midX }, y: rowY)
             for t in v {
                 let waiting = pending[t.id].map { now < $0 } ?? false, at = shownAt[t.id] ?? CGPoint(x: card.midX, y: rowY)
                 circle(ctx, x: at.x, y: at.y, id: t.id, done: t.done && !waiting, due: !t.done && (t.time ?? Int.max) <= nowM,
@@ -1843,13 +1839,13 @@ final class WidgetView: NSView {
                        below: t.time == nil ? "" : String(t.title.prefix(8)), now: now)
             }
         case .habits:
-            let v = Array(book.habits.prefix(16))
+            let v = Array(book.habits.prefix(15))
             if v.isEmpty { hint("No habits yet. Tell me one to track.", small) }
             for h in v {
                 let id = "h:" + h.name, waiting = pending[id].map { now < $0 } ?? false, n = book.streak(h)
                 guard let at = shownAt[id] else { continue }
                 circle(ctx, x: at.x, y: at.y, r0: 9, id: id, done: book.did(h) && !waiting, due: false, inner: n > 0 ? "\(n)" : "", under: "", now: now)
-                let name = h.name.count > 17 ? String(h.name.prefix(16)) + "…" : h.name
+                let name = h.name.count > 15 ? String(h.name.prefix(14)) + "…" : h.name
                 (name as NSString).draw(at: CGPoint(x: at.x + 15, y: at.y - 7), withAttributes: small)
             }
         case .money:
@@ -1860,8 +1856,8 @@ final class WidgetView: NSView {
             let last = book.spends.last { $0.day == book.day }
             let line = last.map { "last: \($0.what) \(DayBook.money($0.amount))" } ?? "Nothing yet. Tell me when you pay."
             (String(line.prefix(28)) as NSString).draw(at: CGPoint(x: card.minX + 17, y: card.maxY - 96), withAttributes: small)
-            for (i, sp) in book.spends.filter({ $0.day == book.day }).suffix(6).reversed().dropFirst().enumerated() {
-                (String("\(DayBook.money(sp.amount)) \(sp.what)".prefix(28)) as NSString).draw(at: CGPoint(x: card.minX + 17, y: card.maxY - 112 - CGFloat(i) * 15), withAttributes: small)
+            for (i, sp) in book.spends.filter({ $0.day == book.day }).suffix(4).reversed().dropFirst().enumerated() {
+                (String("\(DayBook.money(sp.amount)) \(sp.what)".prefix(28)) as NSString).draw(at: CGPoint(x: card.minX + 250, y: card.maxY - 66 - CGFloat(i) * 15), withAttributes: small)
             }
             // the last seven days as bars, today on the right
             let days = (0..<7).map { DayBook.key(now.addingTimeInterval(Double($0 - 6) * 86400)) }
@@ -2207,14 +2203,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         widgetWindow.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         widgetWindow.contentView = widget
         if let o = UserDefaults.standard.array(forKey: "widgetOrigin") as? [Double], o.count == 2,
-           NSScreen.screens.contains(where: { $0.frame.intersects(CGRect(x: o[0] + 150, y: o[1], width: 320, height: 200)) }) {
+           NSScreen.screens.contains(where: { $0.frame.intersects(CGRect(x: o[0] + 150, y: o[1], width: 650, height: 200)) }) {
             widgetWindow.setFrameOrigin(NSPoint(x: o[0], y: o[1]))
         } else if let vf = NSScreen.main?.visibleFrame {
-            widgetWindow.setFrameOrigin(NSPoint(x: vf.maxX - 620, y: vf.maxY - 370))
+            widgetWindow.setFrameOrigin(NSPoint(x: vf.maxX - 950, y: vf.maxY - 230))
         }
-        if let scr = NSScreen.screens.first(where: { $0.frame.intersects(widgetWindow.frame) }) ?? NSScreen.main {     // the card grew: keep its top on the screen
-            let top = scr.visibleFrame.maxY - 6
-            if widgetWindow.frame.maxY > top { widgetWindow.setFrameOrigin(NSPoint(x: widgetWindow.frame.minX, y: top - widgetWindow.frame.height)) }
+        if let scr = NSScreen.screens.first(where: { $0.frame.intersects(widgetWindow.frame) }) ?? NSScreen.main {     // the card grew: keep all of it on the screen
+            let vf = scr.visibleFrame, f = widgetWindow.frame                     // the card itself sits 150 in from each side of its window
+            let nx = max(vf.minX + 6 - 150, min(f.minX, vf.maxX - 6 - (f.width - 150)))
+            widgetWindow.setFrameOrigin(NSPoint(x: nx, y: min(f.minY, vf.maxY - 6 - f.height)))
         }
         applyWidgetSettings()
         if inWidget { widget.say(Lines.greeting()); widget.act(A.wave, for: 1.8) } else { widget.mode = .away }
@@ -3148,7 +3145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var habits = 0
         for h in j["habits_new"] as? [String] ?? [] {
             let name = h.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty, book.habits.count < 16, !book.habits.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { continue }
+            guard !name.isEmpty, book.habits.count < 15, !book.habits.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { continue }
             book.habits.append(Habit(name: String(name.prefix(20)), days: [])); habits += 1
         }
         book.save()
