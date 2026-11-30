@@ -4,3 +4,11 @@ ios/DockPet.xcodeproj/xcuserdata/
 .DS_Store
 *.xcuserstate
 ios/Shared/PairKey.swift
+
+# secrets and personal data never go in
+.env*
+*.key
+muse.key
+brain.json
+day.json
+*.log
